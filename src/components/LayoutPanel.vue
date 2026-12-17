@@ -71,8 +71,11 @@ function remove(id: string) {
   emit('change')
 }
 function clearAll() {
-  if (!props.regions.length || !confirm('清空所有框？')) return
+  if (!props.regions.length && !props.relations?.length) return
+  if (!confirm(props.relations?.length ? '清空所有框及其关系？' : '清空所有框？')) return
   props.regions.splice(0)
+  props.relations?.splice(0)
+  selected.value = ''
   emit('change')
 }
 function onKey(e: KeyboardEvent) {

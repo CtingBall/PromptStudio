@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useSelection, useMarquee, FK, isFolderKey, folderOf, freeName } from '../lib/explorer'
+import { SMART_FILTERS, type SmartFilter, matchesSmart, duplicateIds, normalizedPath, moveError } from '../lib/explorer'
 import { ref, computed, watch, nextTick } from 'vue'
 import { doc, addSet, newSet, touch, removeSets, duplicateSet, folders, createFolder, renameFolder, deleteFolder, allLabels, promptText, fmtDate, dateBucket } from '../lib/store'
 import { CATEGORIES, RATING_LABEL, FORMAT_LABEL, type Category, type PromptSet } from '../lib/types'
@@ -22,7 +23,22 @@ const folder = ref('')          // current folder path, '' = root (like Windows 
 const label = ref<string[]>([])
 const favOnly = ref(false)
 const layoutOnly = ref(false)   // only sets that have a bbox layout
-const shotsOnly = ref(false)    // only sets that have result images
+const smart = ref<SmartFilter>('')
+const duplicates = computed(() => duplicateIds(doc.sets))
+const labelQuery = ref('')
+const matchingLabels = computed(() => allLabels.value.filter(l => l.toLowerCase().includes(labelQuery.value.trim().toLowerCase())))
+watch(smart, filter => {
+  if (filter === 'loose' && folder.value) {
+    if (ui.explorer) openFolder('')
+    else folder.value = ''
+  }
+  if (filter === 'unlabeled') label.value = []
+})
+watch(allLabels, available => {
+  if (available.length <= 10) labelQuery.value = ''
+  const valid = new Set(available)
+  label.value = label.value.filter(l => valid.has(l))
+})
 const status = ref<'' | SetStatus>('')   // 未看 / 看过 / 跑过 / 已出图
 const statusCount = (st: SetStatus) => doc.sets.filter((s) => setStatus(s) === st).length
 const hasLayout = (s: PromptSet) => !!s.regions?.length
@@ -30,7 +46,9 @@ const hasLayout = (s: PromptSet) => !!s.regions?.length
 const overlay = computed(() => ui.cardSize >= 55)
 const fmtIcon: Record<string, string> = { tags: '🏷', natural: '📝', mixed: '🏷📝', gbc: '🕸' }
 // model / LoRA names used by a set's result images (for search + list hint)
-function setModels(s: PromptSet): string[] {
+const models = computed(() => new Map(doc.sets.map(s => [s.id, readModels(s)])))
+function setModels(s: PromptSet) { return models.value.get(s.id) || [] }
+function readModels(s: PromptSet): string[] {
   const out = new Set<string>()
   for (const x of s.shots || []) { const i = genInfo(x.meta); if (i?.model) out.add(i.model); i?.loras.forEach((l) => out.add(l.name)) }
   return [...out]
@@ -38,23 +56,27 @@ function setModels(s: PromptSet): string[] {
 const sort = ref<'manual' | 'updated' | 'created' | 'oldest' | 'name'>('manual')
 const range = ref<'' | '1' | '7' | '30' | '90'>('')   // only sets created in the last N days
 
+const filtered = computed(() => !!(q.value.trim() || rating.value !== 'ALL' || label.value.length || favOnly.value || range.value || layoutOnly.value || smart.value || status.value))
+const browsing = computed(() => ui.explorer && !filtered.value)
 const visible = computed(() => {
   const k = q.value.trim().toLowerCase()
+  const since = range.value === '1' ? new Date().setHours(0, 0, 0, 0) : Date.now() - Number(range.value) * 86400000
+  const dup = smart.value === 'duplicates' ? duplicates.value : undefined
   let list = doc.sets.filter((s) => {
     if (rating.value === 'NONE' ? s.category : rating.value !== 'ALL' && s.category !== rating.value) return false
     // searching looks inside the current folder and all its subfolders; browsing shows only this level
     if (!ui.explorer) {
       // classic view: folder dropdown filters, '' = all, '__none' = no folder
       if (folder.value === '__none' ? s.folder : folder.value && !(s.folder === folder.value || (s.folder || '').startsWith(folder.value + '/'))) return false
-    } else if (k || rating.value !== 'ALL' || label.value.length || favOnly.value || range.value || layoutOnly.value || shotsOnly.value || status.value) {
+    } else if (filtered.value) {
       if (folder.value && !(s.folder === folder.value || (s.folder || '').startsWith(folder.value + '/'))) return false
     } else if ((s.folder || '') !== folder.value) return false
     if (label.value.length && !label.value.every((l) => s.labels?.includes(l))) return false
     if (favOnly.value && !s.favorite) return false
     if (layoutOnly.value && !hasLayout(s)) return false
-    if (shotsOnly.value && !s.shots?.length) return false
+    if (!matchesSmart(s, smart.value, dup)) return false
     if (status.value && setStatus(s) !== status.value) return false
-    if (range.value && s.createdAt < Date.now() - Number(range.value) * 86400000) return false
+    if (range.value && s.createdAt < since) return false
     if (k) {
       const hay = [s.name, fmtDate(s.createdAt), s.folder, ...(s.labels || []), ...setModels(s), ...(s.regions || []).map((r) => r.text), ...s.tags.map((t) => t.en + ' ' + t.zh)].join(' ').toLowerCase()
       if (!hay.includes(k)) return false
@@ -84,19 +106,15 @@ const listStyle = computed(() => ({
 const count = (c: 'ALL' | 'NONE' | Category) =>
   c === 'ALL' ? doc.sets.length : c === 'NONE' ? doc.sets.filter((s) => !s.category).length : doc.sets.filter((s) => s.category === c).length
 function toggleLabel(l: string) {
+  if (smart.value === 'unlabeled') smart.value = ''
   label.value = label.value.includes(l) ? label.value.filter((x) => x !== l) : [...label.value, l]
 }
 
 function create() {
-  // a fresh set has no name match / labels / star, so clear filters that would hide it
-  q.value = ''
-  label.value = []
-  favOnly.value = false
-  status.value = ''
   const s = addSet()
   if (rating.value !== 'ALL' && rating.value !== 'NONE') s.category = rating.value
   if (folder.value && folder.value !== '__none') s.folder = folder.value
-  emit('update:selected', s.id)
+  reveal(s.id)
 }
 
 // ---- Explorer-style folders + selection (click / Ctrl / Shift / marquee / keyboard) ----
@@ -107,27 +125,41 @@ const crumbs = computed(() => {
 })
 const subFolders = computed(() => {
   const pre = folder.value ? folder.value + '/' : ''
-  return folders.value.filter((f) => f.startsWith(pre) && f.length > pre.length && !f.slice(pre.length).includes('/'))
-    .map((path) => {
-      const inside = doc.sets.filter((s) => s.folder === path || (s.folder || '').startsWith(path + '/'))
-      const cover = inside.find((s) => s.shots?.length)?.shots?.[0].id
-      return { path, name: path.slice(pre.length), count: inside.length, cover }
-    })
+  const children = new Map<string, { path: string; name: string; count: number; cover?: string }>()
+  for (const path of folders.value) {
+    if (path.startsWith(pre) && !path.slice(pre.length).includes('/')) children.set(path, { path, name: path.slice(pre.length), count: 0 })
+  }
+  for (const s of doc.sets) {
+    if (!s.folder?.startsWith(pre)) continue
+    const child = children.get(pre + s.folder.slice(pre.length).split('/', 1)[0])
+    if (child) { child.count++; child.cover ??= s.shots?.[0]?.id }
+  }
+  return [...children.values()]
 })
-const browsing = computed(() => ui.explorer && !q.value.trim() && rating.value === 'ALL' && !label.value.length && !favOnly.value && !range.value && !layoutOnly.value && !shotsOnly.value && !status.value)
 const shownFolders = computed(() => (browsing.value ? subFolders.value : []))
 const order = () => [...shownFolders.value.map((f) => FK + f.path), ...visible.value.map((s) => s.id)]
 const S = useSelection(order)
 const sel = computed(() => S.sel.value.filter((k) => !isFolderKey(k)))          // selected set ids
 const selFolders = computed(() => S.sel.value.filter(isFolderKey).map(folderOf))
-const selSets = () => doc.sets.filter((s) => sel.value.includes(s.id))
+const selSets = () => doc.sets.filter((s) => S.has(s.id))
 watch([visible, shownFolders], () => S.prune())
 const listEl = ref<HTMLElement | null>(null)
-function focusList() { nextTick(() => listEl.value?.focus({ preventScroll: true })) }
+function focusList() { nextTick(() => { if (!renaming.value && !batch.value) listEl.value?.focus({ preventScroll: true }) }) }
 function clearFilters() {
+  if (!ui.explorer) folder.value = ''
   q.value = ''; rating.value = 'ALL'; label.value = []; favOnly.value = false
-  range.value = ''; layoutOnly.value = false; shotsOnly.value = false; status.value = ''
+  range.value = ''; layoutOnly.value = false; smart.value = ''; status.value = ''; labelQuery.value = ''
 }
+function reveal(id: string) {
+  const s = doc.sets.find(x => x.id === id)
+  if (!s) return
+  clearFilters()
+  if (ui.explorer) openFolder(s.folder || '')
+  emit('update:selected', id)
+  S.set([id])
+  nextTick(() => scrollTo(id))
+}
+defineExpose({ reveal })
 
 // folder navigation with back / forward history (mouse side buttons, Alt+←/→)
 const back = ref<string[]>([])
@@ -139,8 +171,11 @@ function openFolder(p: string, hist = true) {
   folder.value = p
   // going up selects the folder you came from, like Explorer
   const child = from.startsWith(p ? p + '/' : '') && from !== p ? (p ? p + '/' : '') + from.slice(p ? p.length + 1 : 0).split('/')[0] : ''
-  if (child) nextTick(() => { S.set([FK + child]); scrollTo(FK + child) })
-  else S.clear()
+  if (p && smart.value === 'loose') smart.value = ''
+  S.clear()
+  if (child && shownFolders.value.some(f => f.path === child)) {
+    S.set([FK + child]); nextTick(() => scrollTo(FK + child))
+  }
   focusList()
 }
 function goBack() { const p = back.value.pop(); if (p === undefined) return; fwd.value.push(folder.value); openFolder(p, false) }
@@ -150,21 +185,24 @@ function toggleView() { ui.explorer = !ui.explorer; folder.value = ''; back.valu
 function scrollTo(k: string) { listEl.value?.querySelector(`[data-key="${CSS.escape(k)}"]`)?.scrollIntoView({ block: 'nearest' }) }
 // ---- item clicks ----
 function itemClick(e: MouseEvent, k: string) {
-  if (bulk.value && !e.shiftKey) { S.toggle(k); S.anchor.value = k; return }
+  focusList()
+  if (bulk.value && (!e.shiftKey || !S.anchor.value)) { S.toggle(k); return }
   const plain = S.click(e, k)
   if (plain && !isFolderKey(k)) emit('update:selected', k)
 }
 function itemDbl(k: string) { if (isFolderKey(k)) openFolder(folderOf(k)) }
-function onSel(keys: string[]) { S.sel.value = keys }
+function onSel(keys: string[]) { S.set(keys) }
 const mq = useMarquee(listEl, onSel)
 
 // ---- bulk ops on selected sets ----
 function bulkRating(c: string) {
+  if (!c) return
   for (const s of selSets()) { s.category = c === 'NONE' ? undefined : (c as Category); touch(s) }
 }
 function moveSets(ids: string[], path: string) {
   let n = 0
-  for (const s of doc.sets) if (ids.includes(s.id) && (s.folder || '') !== path) { s.folder = path || undefined; touch(s); n++ }
+  const moving = new Set(ids)
+  for (const s of doc.sets) if (moving.has(s.id) && (s.folder || '') !== path) { s.folder = path || undefined; touch(s); n++ }
   return n
 }
 function moveFolders(paths: string[], target: string) {
@@ -177,21 +215,45 @@ function moveFolders(paths: string[], target: string) {
   }
   return n
 }
-function bulkFolder() {
-  const f = prompt('移动到文件夹（用 / 分级，留空 = 移到根目录）', folder.value === '__none' ? '' : folder.value)
-  if (f === null) return
-  const t = f.split('/').map((x) => x.trim()).filter(Boolean).join('/')
-  const n = moveSets(sel.value, t) + moveFolders(selFolders.value, t)
-  emit('toast', `已移动 ${n} 项到 ${t || '根目录'}`)
+// Electron has no window.prompt. Keep the target and affected count visible until confirmation.
+const batch = ref<'' | '移动到' | '添加标签' | '移除标签'>('')
+const batchDialog = ref<HTMLDialogElement>()
+const input = ref('')
+const destination = computed(() => normalizedPath(input.value))
+const moveWarning = computed(() => moveError(selFolders.value, destination.value, folders.value))
+const labels = computed(() => [...new Set(input.value.split(/[,，]/).map(l => l.trim()).filter(Boolean))])
+const suggestions = computed(() => {
+  if (batch.value === '移动到') return folders.value.filter(f => f.toLowerCase().includes(input.value.trim().toLowerCase()))
+  return batch.value === '移除标签' ? [...new Set(selSets().flatMap(s => s.labels || []))] : allLabels.value
+})
+function beginBatch(action: Exclude<typeof batch.value, ''>) {
+  input.value = ''
+  batch.value = action
+  nextTick(() => batchDialog.value?.showModal())
 }
-function bulkLabel(add: boolean) {
-  const l = prompt(add ? '添加标签（逗号分隔多个）' : '移除标签（逗号分隔多个）')
-  if (!l) return
-  const ls = l.split(/[,，]/).map((x) => x.trim()).filter(Boolean)
-  for (const s of selSets()) {
-    s.labels = add ? [...new Set([...(s.labels || []), ...ls])] : (s.labels || []).filter((x) => !ls.includes(x))
-    touch(s)
+function chooseSuggestion(value: string) {
+  if (batch.value === '移动到') input.value = value
+  else input.value = (labels.value.includes(value) ? labels.value.filter(l => l !== value) : [...labels.value, value]).join(', ')
+}
+function applyBatch() {
+  if (!batch.value) return
+  if (batch.value === '移动到') {
+    if (moveWarning.value || !S.sel.value.length) return
+    const t = destination.value
+    const n = moveSets(sel.value, t) + moveFolders(selFolders.value, t)
+    emit('toast', n ? `已移动 ${n} 项到 ${t || '根目录'}` : '所选项已经在目标文件夹中')
+  } else {
+    const ls = labels.value
+    if (!ls.length || !sel.value.length) return
+    let changed = 0
+    for (const s of selSets()) {
+      const before = s.labels || []
+      const after = batch.value === '添加标签' ? [...new Set([...before, ...ls])] : before.filter(x => !ls.includes(x))
+      if (before.length !== after.length || before.some((l, i) => l !== after[i])) { s.labels = after; touch(s); changed++ }
+    }
+    emit('toast', changed ? `已为 ${changed} 组${batch.value}` : '标签没有变化')
   }
+  batchDialog.value?.close()
 }
 const aiBusy = ref('')
 async function bulkClassify() {
@@ -235,8 +297,7 @@ function bulkMerge() {
   s.folder = list[0].folder
   s.labels = [...new Set(list.flatMap((x) => x.labels || []))]
   doc.sets.unshift(s)
-  emit('update:selected', s.id)
-  S.set([s.id])
+  reveal(s.id)
   emit('toast', `已合并 ${list.length} 组`)
 }
 // ---- new folder / inline rename ----
@@ -286,11 +347,13 @@ function copy() {
   clip.value = { mode: 'copy', keys: [...sel.value] }
   emit('toast', `已复制 ${sel.value.length} 组，按 Ctrl+V 粘贴副本`)
 }
-function paste(target = ui.explorer ? folder.value : '') {
+function paste(target = folder.value === '__none' ? '' : folder.value) {
   const c = clip.value
   if (!c) return
   const ids = c.keys.filter((k) => !isFolderKey(k)), fs = c.keys.filter(isFolderKey).map(folderOf)
   if (c.mode === 'cut') {
+    const warning = moveError(fs, target, folders.value)
+    if (warning) return emit('toast', warning)
     const n = moveSets(ids, target) + moveFolders(fs, target)
     clip.value = null
     emit('toast', n ? `已移动 ${n} 项到 ${target || '根目录'}` : '已经在这个文件夹里了')
@@ -301,7 +364,10 @@ function paste(target = ui.explorer ? folder.value : '') {
     emit('toast', `已粘贴 ${made.length} 个副本`)
   }
 }
-function duplicateSel() { if (sel.value.length) { clip.value = { mode: 'copy', keys: [...sel.value] }; paste(ui.explorer ? folder.value : ''); clip.value = null } }
+function duplicateSel() {
+  const made = sel.value.map(id => duplicateSet(id)?.id).filter((id): id is string => !!id)
+  if (made.length) { S.set(made); emit('toast', `已创建 ${made.length} 个副本`) }
+}
 // ---- 🍡 random set ----
 const lastRand = ref('')
 function randomSet() {
@@ -341,7 +407,9 @@ function dropOnFolder(path: string) {
   fHover.value = ''
   const ks = dragKeys.value
   dragKeys.value = []
-  const fs = ks.filter(isFolderKey).map(folderOf).filter((f) => f !== path)
+  const fs = ks.filter(isFolderKey).map(folderOf)
+  const warning = moveError(fs, path, folders.value)
+  if (warning) return emit('toast', warning)
   const n = moveSets(ks.filter((k) => !isFolderKey(k)), path) + moveFolders(fs, path)
   if (n) emit('toast', `已移动 ${n} 项到 ${path || '根目录'}`)
 }
@@ -382,8 +450,8 @@ function onListKey(e: KeyboardEvent) {
   if (k === 'ArrowUp') return go(() => moveTo(-cols(), e.shiftKey))
   if (k === 'ArrowRight' && cols() > 1) return go(() => moveTo(1, e.shiftKey))
   if (k === 'ArrowLeft' && cols() > 1) return go(() => moveTo(-1, e.shiftKey))
-  if (k === 'Home') return go(() => moveTo(-1e9, e.shiftKey))
-  if (k === 'End') return go(() => moveTo(1e9, e.shiftKey))
+  if (k === 'Home') return go(() => moveTo(-Infinity, e.shiftKey))
+  if (k === 'End') return go(() => moveTo(Infinity, e.shiftKey))
   if (k === 'Enter') return go(() => { const f = S.focus.value; if (f) isFolderKey(f) ? openFolder(folderOf(f)) : emit('update:selected', f) })
   if (k === 'Backspace') return go(goBack)
   if (k === 'F2') return go(() => { const f = S.focus.value || S.sel.value[0]; if (f) startRename(f) })
@@ -415,12 +483,16 @@ function openCtx(e: MouseEvent, k = '') {
   e.preventDefault()
   if (k && !S.has(k)) S.click({ shiftKey: false, ctrlKey: false, metaKey: false }, k)
   if (!k) S.clear()
-  ctx.value = { x: Math.min(e.clientX, innerWidth - 190), y: Math.min(e.clientY, innerHeight - 300), k }
+  ctx.value = { x: Math.max(0, Math.min(e.clientX, innerWidth - 210)), y: Math.max(0, Math.min(e.clientY, innerHeight - 380)), k }
 }
-function ctxDo(fn: () => void) { ctx.value = null; fn(); focusList() }
-function ctxOpen() { const k = ctx.value?.k; if (k) isFolderKey(k) ? openFolder(folderOf(k)) : emit('update:selected', k) }
-function newSetHere() { create() }
-// ==SB-6==
+function ctxDo(fn: (key: string) => void) {
+  if (!ctx.value) return
+  const { k } = ctx.value
+  ctx.value = null
+  fn(k)
+  focusList()
+}
+function ctxOpen(k: string) { if (k) isFolderKey(k) ? openFolder(folderOf(k)) : emit('update:selected', k) }
 </script>
 
 <template>
@@ -445,7 +517,7 @@ function newSetHere() { create() }
       </div>
 
       <div class="row" style="margin-top: 8px; gap: 6px">
-        <select v-if="!ui.explorer" v-model="folder" style="flex: 1; min-width: 0">
+        <select v-if="!ui.explorer" v-model="folder" style="flex: 1; min-width: 0" @change="smart === 'loose' && (smart = '')">
           <option value="">📁 全部文件夹</option>
           <option value="__none">（无文件夹）</option>
           <option v-for="f in folders" :key="f" :value="f">{{ f }}</option>
@@ -465,7 +537,7 @@ function newSetHere() { create() }
           <option value="30">30 天内</option>
           <option value="90">90 天内</option>
         </select>
-                <button :class="['icon-btn', favOnly ? 'on' : 'ghost']" title="只看收藏" @click="favOnly = !favOnly"><Icon name="star" /></button>
+        <button :class="['icon-btn', favOnly ? 'on' : 'ghost']" title="只看收藏" @click="favOnly = !favOnly"><Icon name="star" /></button>
         <button :class="['icon-btn', layoutOnly ? 'on' : 'ghost']" title="只看有画框布局的组" @click="layoutOnly = !layoutOnly"><Icon name="ruler" /></button>
       </div>
 
@@ -477,8 +549,10 @@ function newSetHere() { create() }
           <span class="spacer" />
           <button v-if="label.length" class="ghost sm" @click.stop="label = []">清除</button>
         </div>
+        <input v-if="ui.labelsOpen && allLabels.length > 10" v-model="labelQuery" type="search" placeholder="查找标签" />
         <div v-if="ui.labelsOpen" class="pills label-pills">
-          <span v-for="l in allLabels" :key="l" :class="['pill', { on: label.includes(l) }]" @click="toggleLabel(l)">{{ l }}</span>
+          <span v-for="l in matchingLabels" :key="l" :class="['pill', { on: label.includes(l) }]" @click="toggleLabel(l)">{{ l }}</span>
+          <span v-if="!matchingLabels.length" class="muted">没有匹配的标签</span>
         </div>
         <div v-else-if="label.length" class="pills">
           <span v-for="l in label" :key="l" class="pill on" title="点击取消" @click="toggleLabel(l)">{{ l }} ×</span>
@@ -486,6 +560,11 @@ function newSetHere() { create() }
       </template>
 
       <div class="row" style="margin-top: 8px; gap: 4px; flex-wrap: wrap">
+        <select v-model="smart" class="sm smart-filter" aria-label="智能筛选" :title="smart === 'duplicates' ? '按全库正负提示词匹配，忽略顺序和大小写，保留权重' : '智能筛选'">
+          <option value="">智能筛选</option>
+          <option v-for="(title, key) in SMART_FILTERS" :key="key" :value="key">{{ title }}</option>
+        </select>
+        <button v-if="filtered || (!ui.explorer && folder)" class="ghost sm" @click="clearFilters">清空筛选</button>
         <button :class="['sm', bulk ? 'on' : 'ghost']" title="显示勾选框（不开也能 Ctrl / Shift 多选、拖框选）" @click="bulk = !bulk; markUsed('bulk')"><Icon name="checklist" /> {{ bulk ? '完成' : '勾选' }}</button>
         <button class="ghost sm" title="全选（Ctrl+A）" @click="S.all()">全选</button>
         <button v-if="S.sel.value.length" class="ghost sm" title="取消选择（Esc）" @click="S.clear()">取消</button>
@@ -496,10 +575,10 @@ function newSetHere() { create() }
           <option v-for="c in CATEGORIES" :key="c" :value="c">{{ RATING_LABEL[c] }}</option>
           <option value="NONE">未分级</option>
         </select>
-        <button class="ghost sm" title="移动到文件夹（也可以剪切 Ctrl+X 再到目标处粘贴 Ctrl+V，或直接拖到文件夹上）" @click="bulkFolder">移动</button>
+        <button class="ghost sm" title="批量归档到已有或新建文件夹" @click="beginBatch('移动到')">移动</button>
         <template v-if="sel.length">
-          <button class="ghost sm" @click="bulkLabel(true)">+标签</button>
-          <button class="ghost sm" @click="bulkLabel(false)">−标签</button>
+          <button class="ghost sm" @click="beginBatch('添加标签')">+标签</button>
+          <button class="ghost sm" @click="beginBatch('移除标签')">−标签</button>
           <button class="ghost sm" :disabled="!!aiBusy" @click="bulkClassify">{{ aiBusy || '✨AI 整理' }}</button>
           <button v-if="sel.length > 1" class="ghost sm" @click="bulkMerge">合并</button>
           <button class="ghost sm" @click="emit('export', sel)">导出</button>
@@ -602,24 +681,40 @@ function newSetHere() { create() }
       <span class="muted kb-hint" title="单击选中 · Ctrl+单击 加选 · Shift+单击 连选 · 空白处拖动 框选 · 双击文件夹 打开 · F2 重命名 · Delete 删除 · Ctrl+X/C/V 剪切/复制/粘贴 · Ctrl+D 创建副本 · Ctrl+A 全选 · Ctrl+Shift+N 新建文件夹 · Alt+←/→/↑ 后退/前进/上一级">⌨ 快捷键</span>
     </div>
     <Teleport to="body">
+      <dialog v-if="batch" ref="batchDialog" class="archive-dialog" aria-labelledby="archive-title" @close="batch = ''; focusList()" @keydown.stop>
+        <form @submit.prevent="applyBatch">
+          <strong id="archive-title">{{ batch }} · {{ batch === '移动到' ? `${S.sel.value.length} 项` : `${sel.length} 组` }}</strong>
+          <input v-model="input" autofocus :aria-label="batch" :placeholder="batch === '移动到' ? '文件夹路径，如 角色/夜景，留空移到根目录' : '多个标签用逗号分隔'" />
+          <div class="pills targets">
+            <button v-if="batch === '移动到'" type="button" class="pill" @click="input = ''">根目录</button>
+            <button v-for="item in suggestions" :key="item" type="button" :class="['pill', { on: batch === '移动到' ? destination === item : labels.includes(item) }]" @click="chooseSuggestion(item)">{{ item }}</button>
+          </div>
+          <div v-if="batch === '移动到'" :class="moveWarning ? 'danger' : 'muted'" aria-live="polite">{{ moveWarning || `目标：${destination || '根目录'}${destination && !folders.includes(destination) ? '（新建）' : ''}` }}</div>
+          <div class="row">
+            <span class="spacer" />
+            <button type="button" class="ghost" @click="batchDialog?.close()">取消</button>
+            <button class="primary" type="submit" :disabled="batch === '移动到' ? !!moveWarning || !S.sel.value.length : !labels.length || !sel.length">确认{{ batch === '移动到' ? '移动' : batch }}</button>
+          </div>
+        </form>
+      </dialog>
       <div v-if="ctx" class="ctx-backdrop" @pointerdown="ctx = null" @contextmenu.prevent="ctx = null" />
       <div v-if="ctx" class="ctx-menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }">
         <template v-if="ctx.k">
           <button v-if="S.sel.value.length === 1" class="ghost" @click="ctxDo(ctxOpen)">打开<kbd>Enter</kbd></button>
-          <button v-if="S.sel.value.length === 1" class="ghost" @click="ctxDo(() => startRename(ctx!.k))">重命名<kbd>F2</kbd></button>
+          <button v-if="S.sel.value.length === 1" class="ghost" @click="ctxDo(startRename)">重命名<kbd>F2</kbd></button>
           <hr />
           <button class="ghost" @click="ctxDo(cut)">剪切<kbd>Ctrl+X</kbd></button>
           <button v-if="sel.length" class="ghost" @click="ctxDo(copy)">复制<kbd>Ctrl+C</kbd></button>
-          <button v-if="clip && isFolderKey(ctx.k) && S.sel.value.length === 1" class="ghost" @click="ctxDo(() => paste(folderOf(ctx!.k)))">粘贴到这个文件夹</button>
+          <button v-if="clip && isFolderKey(ctx.k) && S.sel.value.length === 1" class="ghost" @click="ctxDo(k => paste(folderOf(k)))">粘贴到这个文件夹</button>
           <button v-if="sel.length" class="ghost" @click="ctxDo(duplicateSel)">创建副本<kbd>Ctrl+D</kbd></button>
-          <button class="ghost" @click="ctxDo(bulkFolder)">移动到…</button>
+          <button class="ghost" @click="ctxDo(() => beginBatch('移动到'))">移动到…</button>
           <button v-if="sel.length" class="ghost" @click="ctxDo(() => emit('export', sel))">导出</button>
           <hr />
           <button class="ghost danger" @click="ctxDo(deleteSelected)">删除<kbd>Delete</kbd></button>
         </template>
         <template v-else>
           <button class="ghost" @click="ctxDo(newFolder)">新建文件夹<kbd>Ctrl+Shift+N</kbd></button>
-          <button class="ghost" @click="ctxDo(newSetHere)">新建提示词组</button>
+          <button class="ghost" @click="ctxDo(create)">新建提示词组</button>
           <hr />
           <button class="ghost" :disabled="!clip" @click="ctxDo(() => paste())">粘贴<kbd>Ctrl+V</kbd></button>
           <button class="ghost" @click="ctxDo(S.all)">全选<kbd>Ctrl+A</kbd></button>
@@ -629,3 +724,15 @@ function newSetHere() { create() }
     </Teleport>
   </aside>
 </template>
+
+<style scoped>
+.side-top { max-height: 60%; overflow-y: auto; }
+.side-top > * { flex-shrink: 0; }
+.smart-filter { width: auto; flex: 1; }
+.archive-dialog { width: min(440px, 92vw); margin: auto; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); }
+.archive-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.archive-dialog form { display: flex; flex-direction: column; gap: 12px; overflow-wrap: anywhere; }
+.targets { max-height: 32vh; overflow-y: auto; }
+.targets button { white-space: normal; }
+.archive-dialog .danger { color: var(--danger); }
+</style>

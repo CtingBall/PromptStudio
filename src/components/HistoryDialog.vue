@@ -23,9 +23,10 @@ const diff = computed(() => {
 const time = (t: number) => new Date(t).toLocaleString()
 
 function restore() {
-  if (!v.value) return
-  restoreVersion(props.set, v.value)
-  emit('toast', '已回退到：' + v.value.label + '（回退前的状态也已存进历史）')
+  const version = v.value
+  if (!version) return
+  restoreVersion(props.set, version)
+  emit('toast', '已回退到：' + version.label + '（回退前的状态也已存进历史）')
   emit('close')
 }
 function remove() {
@@ -47,9 +48,9 @@ function remove() {
       <p v-if="!list.length" class="muted">还没有历史。AI 修改、全部重翻、编辑原文、批量删除之前会自动保存一份，最多保留 15 个。</p>
       <div v-else style="display: grid; grid-template-columns: 260px 1fr; gap: 12px; margin-top: 10px">
         <div class="hist-list">
-          <div v-for="(h, i) in list" :key="h.at" :class="['hist-item', { on: i === pick }]" @click="pick = i">
+          <div v-for="(h, i) in list" :key="`${h.at}-${i}`" :class="['hist-item', { on: i === pick }]" @click="pick = i">
             <div>{{ h.label }}</div>
-            <div class="muted" style="font-size: 12px">{{ time(h.at) }} · {{ h.tags.length }} 个标签</div>
+            <div class="muted" style="font-size: 12px">{{ time(h.at) }} · {{ h.tags.length }} 个标签 · {{ h.regions?.length || 0 }} 个画框</div>
           </div>
         </div>
         <div v-if="v" style="min-width: 0">
@@ -59,6 +60,7 @@ function remove() {
           <div v-if="diff.del.length" style="margin-bottom: 8px"><strong>会去掉：</strong>
             <span v-for="w in diff.del" :key="'d' + w" class="diff-del" style="margin-right: 8px">{{ w }}</span></div>
           <div v-if="v.negative !== set.negative" class="muted" style="font-size: 12px; margin-bottom: 8px">负向词也不同：{{ v.negative || '（空）' }}</div>
+          <div v-if="JSON.stringify(v.regions || []) !== JSON.stringify(set.regions || [])" class="muted">画框将{{ v.regions?.length ? `恢复为历史布局（${v.regions.length} 个）` : '全部清空' }}</div>
           <textarea class="out-box" rows="8" readonly :value="words(v.tags).join(', ')" />
           <div class="row" style="margin-top: 10px">
             <button class="ghost danger" @click="remove">删除这个版本</button>

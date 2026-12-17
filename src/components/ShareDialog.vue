@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { promptKey } from '../lib/tags'
+import { setKey } from '../lib/transfer'
 import { useDragSelect, listSetter } from '../lib/dragSelect'
 // Online share: share code (offline, free) or a secret GitHub Gist link (optional).
 // Left: pick sets. Right: exactly what the receiver will get.
@@ -88,18 +88,18 @@ async function pasteClip() {
   try { input.value = await navigator.clipboard.readText(); if (input.value.trim()) parse() } catch { emit('toast', '无法读取剪贴板，请手动粘贴') }
 }
 function doImport() {
-  // share codes carry no images, so a set whose prompt is already here is simply skipped
-  const keys = new Set(doc.sets.map((s) => promptKey(s.tags, s.negative)))
+  // share codes carry no images, so a set whose prompt and layout are already here is simply skipped
+  const keys = new Set(doc.sets.map((s) => setKey(s)))
   const add = incoming.value.filter((s) => take.value.includes(s.id)).filter((s) => {
-    const k = promptKey(s.tags, s.negative)
-    if (keys.has(k)) return false
+    const k = setKey(s)
+    if (k && keys.has(k)) return false
     keys.add(k)
     return true
   })
   const dup = take.value.length - add.length
   doc.sets.unshift(...add)
   if (add[0]) emit('select', add[0].id)
-  emit('toast', `已导入 ${add.length} 组` + (dup ? `，${dup} 组提示词重复已跳过` : ''))
+  emit('toast', `已导入 ${add.length} 组` + (dup ? `，${dup} 组提示词与布局重复已跳过` : ''))
   emit('close')
 }
 </script>

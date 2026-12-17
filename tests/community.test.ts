@@ -1,0 +1,180 @@
+import { test, type TestContext } from 'node:test'
+import { generateKeyPairSync, verify } from 'node:crypto'
+import assert from 'node:assert/strict'
+import worker from '../community/worker.ts'
+import { communityKey, communityOrigin, importPost, listPosts, positive, publicPost, sendPost } from '../src/lib/community.ts'
+
+const origin = 'https://worker.example'
+const post = {
+  nickname: '匿名画师-123', name: '花园', category: 'SAFE' as const,
+  tags: [{ en: 'garden', weight: 1.2, section: 'Scene', zh: 'private', id: 'private', note: 'private' }],
+  negative: 'rain', folder: 'private', shots: ['private'], history: ['private'], settings: { apiKey: 'private' },
+}
+const allow = { limit: async () => ({ success: true }) }
+const keys = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const env = {
+  REPO: 'test/demo', BOT: 'test-app[bot]', APP_ID: '123', INSTALLATION_ID: '456',
+  APP_PRIVATE_KEY: keys.privateKey.export({ format: 'pem', type: 'pkcs8' }).toString(),
+  WRITE_LIMIT: allow, READ_LIMIT: allow,
+}
+const tokenUrl = 'https://api.github.com/app/installations/456/access_tokens'
+const grant = () => ({
+  token: 'mock-secret', expires_at: new Date(Date.now() + 3600000).toISOString(),
+  repositories: [{ full_name: env.REPO }], permissions: { issues: 'write', metadata: 'read' },
+})
+function mockGitHub(t: TestContext, handle: (url: string, init: RequestInit) => Response) {
+  return t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const auth = new Headers(init.headers).get('authorization')!
+    assert.equal(init.redirect, 'manual')
+    if (url === tokenUrl) {
+      assert.equal(init.method, 'POST')
+      assert.deepEqual(JSON.parse(String(init.body)), { repositories: ['demo'], permissions: { issues: 'write' } })
+      assert.match(auth, /^Bearer [\w-]+\.[\w-]+\.[\w-]+$/)
+      const [header, payload, signature] = auth.slice(7).split('.')
+      assert.deepEqual(JSON.parse(Buffer.from(header, 'base64url').toString()), { alg: 'RS256', typ: 'JWT' })
+      const claims = JSON.parse(Buffer.from(payload, 'base64url').toString())
+      assert.equal(claims.iss, env.APP_ID)
+      const now = Date.now() / 1000
+      assert.ok(claims.iat <= now && claims.exp > now && claims.exp - claims.iat <= 600)
+      assert.ok(verify('RSA-SHA256', Buffer.from(`${header}.${payload}`), keys.publicKey, Buffer.from(signature, 'base64url')))
+      return Response.json(grant(), { status: 201 })
+    }
+    assert.equal(auth, 'Bearer mock-secret')
+    return handle(url, init)
+  })
+}
+const get = (query = '') => new Request(origin + '/posts' + query)
+const write = (input: unknown) => new Request(origin + '/posts', {
+  method: 'POST', headers: { 'content-type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' }, body: JSON.stringify(input),
+})
+const issue = {
+  user: { login: env.BOT, type: 'Bot' }, state: 'open', repository_url: 'https://api.github.com/repos/test/demo',
+  number: 4, created_at: '2026-01-01T00:00:00Z', labels: [{ name: 'prompt-studio' }, { name: 'SAFE' }],
+  body: '```json\n' + JSON.stringify(post) + '\n```',
+}
+
+test('community imports preserve distinct sections, order and rating', () => {
+  const a = importPost({ ...post, tags: [...post.tags, { en: 'sun', weight: 1 }] })
+  const key = communityKey(a)
+  assert.notEqual(key, communityKey({ ...a, category: 'NSFW' }))
+  assert.notEqual(key, communityKey({ ...a, tags: [...a.tags].reverse() }))
+  assert.notEqual(key, communityKey({ ...a, tags: a.tags.map(t => ({ ...t, section: 'Sky' })) }))
+  assert.equal(key, communityKey({ ...a, id: 'other' }))
+})
+
+test('public projection and fresh imports exclude private fields', () => {
+  assert.doesNotMatch(JSON.stringify(publicPost(post)), /private/)
+  const a = importPost(post), b = importPost(post)
+  assert.notEqual(a.id, b.id)
+  assert.notEqual(a.tags[0].id, b.tags[0].id)
+  assert.equal(a.tags[0].zh, '')
+  assert.equal(a.tags[0].weight, 1.2)
+  assert.match(positive(post), /garden/)
+  for (const patch of [{ tags: [] }, { category: 'ALL' }, { nickname: '@bot' }, { name: {} }, { tags: [{ en: 'x', weight: -1 }] }]) {
+    assert.throws(() => publicPost({ ...post, ...patch }))
+  }
+  assert.throws(() => communityOrigin('http://external.example'))
+  assert.throws(() => communityOrigin('https://user:pass@external.example'))
+})
+
+test('client sends a credentialless allowlisted request and filters unsafe responses', async t => {
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(init.credentials, 'omit')
+    assert.equal(init.redirect, 'error')
+    if (init.method === 'POST') {
+      assert.equal(url, origin + '/posts')
+      assert.doesNotMatch(String(init.body), /private/)
+      return Response.json({ number: 7 })
+    }
+    assert.equal(new URL(url).searchParams.get('category'), 'SAFE')
+    const item = { ...post, number: 7, created: issue.created_at }
+    return Response.json({ items: [item, { ...item, category: 'NSFW' }], more: false })
+  })
+  assert.equal(await sendPost(origin, post), 7)
+  const feed = await listPosts(origin)
+  assert.equal(feed.items.length, 1)
+  assert.doesNotMatch(JSON.stringify(feed), /private/)
+})
+
+test('worker posts via fixed GitHub repository only; strips private extras, headers and upstream data', async t => {
+  let submitted = ''
+  mockGitHub(t, (url, init) => {
+    assert.equal(url, 'https://api.github.com/repos/test/demo/issues')
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer mock-secret')
+    assert.equal(init.method, 'POST')
+    submitted = String(init.body)
+    assert.deepEqual(JSON.parse(submitted).labels, ['prompt-studio', 'SAFE'])
+    return Response.json({ number: 12, user: issue.user, extra: 'private' })
+  })
+  const response = await worker.fetch(write({ ...post, negative: 'rain\n```\n@name' }), { ...env })
+  assert.equal(response.status, 201)
+  assert.deepEqual(await response.json(), { number: 12 })
+  assert.equal(JSON.parse(submitted).body.split('\n').length, 3)
+  assert.doesNotMatch(submitted, /private|192\.0\.2\.1|mock-secret/)
+})
+
+test('worker defaults SAFE; ignores wrong author, repository, rating, closed, PR and invalid content', async t => {
+  mockGitHub(t, url => {
+    assert.equal(new URL(url).searchParams.get('labels'), 'prompt-studio,SAFE')
+    assert.equal(new URL(url).searchParams.get('creator'), env.BOT)
+    return Response.json([issue, ...[{ user: { login: 'other[bot]', type: 'Bot' } }, { user: { login: env.BOT, type: 'User' } },
+      { repository_url: '' }, { state: 'closed' },
+      { pull_request: {} }, { labels: [] }, { body: 'bad' }, { body: issue.body.replace('SAFE', 'NSFW') }].map(fields => ({ ...issue, ...fields }))])
+  })
+  const data = await (await worker.fetch(get(), { ...env })).json()
+  assert.equal(data.items.length, 1)
+  assert.equal(data.items[0].category, 'SAFE')
+  assert.doesNotMatch(JSON.stringify(data), /private/)
+})
+
+test('search is paginated and scoped; invalid qualifiers, size and category rejected', async t => {
+  const upstream = mockGitHub(t, url => {
+    const params = new URL(url).searchParams
+    assert.equal(params.get('page'), '2')
+    assert.match(params.get('q')!, /repo:test\/demo .*author:app\/test-app .*label:SFW .*"garden"/)
+    return Response.json({ total_count: 21, items: [] })
+  })
+  assert.equal((await (await worker.fetch(get('?category=SFW&q=garden&page=2'), { ...env })).json()).more, true)
+  for (const q of ['?q=repo:other', '?page=101', '?category=ALL']) assert.equal((await worker.fetch(get(q), env)).status, 400)
+  assert.equal((await worker.fetch(write({ ...post, category: null }), env)).status, 400)
+  assert.equal((await worker.fetch(write('x'.repeat(50000)), env)).status, 413)
+  assert.equal(upstream.mock.callCount(), 2)
+})
+
+test('invalid configuration and broad or expired grants never reach Issues', async t => {
+  const upstream = t.mock.method(globalThis, 'fetch', async () => Response.json({ ...grant(), repositories: [] }))
+  for (const patch of [{ APP_ID: '' }, { INSTALLATION_ID: 'x' }, { BOT: 'user' }, { APP_PRIVATE_KEY: '' }, { REPO: 'a/..' }]) {
+    assert.equal((await worker.fetch(get(), { ...env, ...patch })).status, 503)
+  }
+  assert.equal(upstream.mock.callCount(), 0)
+  for (const patch of [{ repositories: [] }, { permissions: { issues: 'write', contents: 'read' } }, { expires_at: '2001-01-01' }]) {
+    upstream.mock.mockImplementation(async () => Response.json({ ...grant(), ...patch }))
+    assert.equal((await worker.fetch(get(), { ...env })).status, 502)
+  }
+  assert.equal(upstream.mock.callCount(), 3)
+})
+
+test('reuse valid grants, evict on 401 without retrying writes, reject wrong app', async t => {
+  const config = { ...env }
+  let calls = 0
+  const upstream = mockGitHub(t, () => {
+    if (++calls === 1) return Response.json([])
+    if (calls === 2) return new Response('mock-secret', { status: 401 })
+    return Response.json({ number: 4, user: { login: 'other[bot]', type: 'Bot' } })
+  })
+  assert.equal((await worker.fetch(get(), config)).status, 200)
+  assert.equal((await worker.fetch(write(post), config)).status, 502)
+  assert.equal(upstream.mock.callCount(), 3)
+  assert.equal((await worker.fetch(write(post), config)).status, 502)
+  assert.equal(upstream.mock.callCount(), 5)
+})
+
+test('rate limiting precedes GitHub calls and errors never leak upstream details', async t => {
+  const upstream = t.mock.method(globalThis, 'fetch', async () => new Response('mock-secret', { status: 403 }))
+  const denied = { limit: async ({ key }: { key: string }) => ({ success: key !== '192.0.2.1' }) }
+  assert.equal((await worker.fetch(write(post), { ...env, WRITE_LIMIT: denied })).status, 429)
+  assert.equal(upstream.mock.callCount(), 0)
+  const failed = await worker.fetch(get(), env)
+  assert.equal(failed.status, 502)
+  assert.doesNotMatch(await failed.text(), /mock-secret/)
+})

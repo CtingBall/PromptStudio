@@ -4,7 +4,7 @@ import { ref, computed } from 'vue'
 import { doc } from '../lib/store'
 import { CATEGORIES, RATING_LABEL, type Category } from '../lib/types'
 import { imgSrc, imageCache } from '../lib/imagedb'
-import { exportSets, readFiles, applyImport, type ImageMode, type Candidate, type ConflictMode } from '../lib/transfer'
+import { exportSets, readFiles, applyImport, planImport, type ImageMode, type Candidate, type ConflictMode } from '../lib/transfer'
 
 const props = defineProps<{ mode: 'export' | 'import'; preselect?: string[]; current?: string }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'toast', msg: string): void; (e: 'select', id: string): void }>()
@@ -59,7 +59,7 @@ const conflict = ref<ConflictMode>('copy')
 const hover = ref(false)
 const fileEl = ref<HTMLInputElement>()
 async function load(files: FileList | File[] | null | undefined) {
-  if (!files?.length) return
+  if (busy.value || !files?.length) return
   busy.value = true
   try {
     const r = await readFiles(Array.from(files))
@@ -68,14 +68,15 @@ async function load(files: FileList | File[] | null | undefined) {
     errors.value.push(...r.errors)
   } finally { busy.value = false }
 }
-const picked = computed(() => cands.value.filter((c) => c.pick))
-const conflicts = computed(() => picked.value.filter((c) => c.conflict && !c.dupOf).length)
+const preview = computed(() => planImport(cands.value, conflict.value))
+const picked = computed(() => preview.value.filter((c) => c.pick))
+const conflicts = computed(() => picked.value.filter((c) => c.conflict).length)
 const candSrc = (c: Candidate) => { const id = c.set.shots?.[0]?.id; return id ? c.images[id] : '' }
 async function doImport() {
   busy.value = true
   try {
     const r = await applyImport(cands.value, dict.value, conflict.value)
-    emit('toast', `已导入 ${r.added.length} 组` + (r.merged ? `；${r.merged} 组提示词重复，已把 ${r.shotsAdded} 张新返图加到原组` : '') + (r.skipped ? `；跳过 ${r.skipped} 组完全重复` : ''), )
+    emit('toast', `已导入 ${r.added.length} 组` + (r.merged ? `；已向 ${r.merged} 组补充 ${r.shotsAdded} 张新返图` : '') + (r.skipped ? `；跳过 ${r.skipped} 组` : ''))
     if (r.added[0]) emit('select', r.added[0].id)
     emit('close')
   } catch (e: any) { emit('toast', '导入失败：' + (e?.message || e)) } finally { busy.value = false }
@@ -159,10 +160,10 @@ async function doImport() {
             <span class="spacer" />
             <button class="ghost sm" @click="cands.forEach((c) => (c.pick = true))">全选</button>
             <button class="ghost sm" @click="cands.forEach((c) => (c.pick = false))">全不选</button>
-            <button class="ghost sm" @click="cands = []; errors = []">清空</button>
+            <button class="ghost sm" @click="cands = []; errors = []; dict = {}; conflict = 'copy'">清空</button>
           </div>
           <div class="xfer-list">
-            <label v-for="(c, i) in cands" :key="i" :class="['xfer-item', { picked: c.pick }]"
+            <label v-for="(c, i) in preview" :key="i" :class="['xfer-item', { picked: c.pick }]"
               @mousedown="dragStart($event, String(i), c.pick, setPick)" @mouseenter="dragOver(String(i))" @click.prevent>
               <input :checked="c.pick" type="checkbox" style="width: auto; pointer-events: none" tabindex="-1" />
               <div class="thumb"><img v-if="candSrc(c)" :src="candSrc(c)" /><span v-else>{{ c.set.name.slice(0, 1) }}</span></div>
@@ -173,20 +174,22 @@ async function doImport() {
                   <span class="muted">{{ c.set.tags.length }}词</span>
                   <span v-if="c.set.shots?.length" class="muted">🖼{{ c.set.shots.length }}</span>
                   <span class="muted">{{ c.source }}</span>
-                  <span v-if="c.dupOf" class="rtag r-SFW" :title="'和「' + c.dupOf + '」提示词相同，不会新建；带的新返图会加到那一组'">重复 → 只加返图</span>
-                  <span v-else-if="c.conflict" class="rtag r-SFW">已存在</span>
+                  <span v-if="c.set.regions?.length" class="muted">{{ c.set.regions.length }} 框</span>
+                  <span v-if="c.action === 'merge'" class="rtag r-SFW" :title="'和「' + c.dupOf + '」提示词和布局相同'">重复 → {{ c.set.shots?.length ? '只加新返图' : '跳过' }}</span>
+                  <span v-else-if="c.conflict" class="rtag r-SFW">{{ c.action === 'overwrite' ? '覆盖原组' : c.action === 'skip' ? '跳过' : '另存副本' }}</span>
                 </div>
               </div>
             </label>
           </div>
           <div class="row" style="margin-top: 10px; gap: 14px; flex-wrap: wrap">
-            <span>已存在的组（{{ conflicts }}）：</span>
-            <label class="row" style="gap: 4px"><input v-model="conflict" type="radio" value="copy" style="width: auto" />另存副本</label>
+            <span>同 ID（{{ conflicts }}）：</span>
+            <label class="row" style="gap: 4px"><input v-model="conflict" type="radio" value="copy" style="width: auto" />另存副本（重复则合并返图）</label>
             <label class="row" style="gap: 4px"><input v-model="conflict" type="radio" value="overwrite" style="width: auto" />覆盖</label>
             <label class="row" style="gap: 4px"><input v-model="conflict" type="radio" value="skip" style="width: auto" />跳过</label>
             <span class="spacer" />
             <button class="primary" :disabled="!picked.length || busy" @click="doImport">导入 {{ picked.length }} 组</button>
           </div>
+          <div v-if="conflict === 'overwrite' && conflicts" style="color: var(--danger)">覆盖会替换同 ID 组的全部内容，包括历史和返图。备份中未包含的返图将被移除。</div>
         </template>
       </template>
     </div>

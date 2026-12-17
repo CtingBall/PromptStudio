@@ -73,6 +73,46 @@ export interface Candidate {
   pick: boolean
 }
 
+// Region ids are local to a set; compare relation endpoints by box position.
+// A blank draft has no prompt identity and must never absorb other drafts.
+export function setKey(s: PromptSet): string {
+  const key = promptKey(s.tags, s.negative)
+  if (key === '##' && !s.regions?.length) return ''
+  const indices = new Map(s.regions?.map((r, i) => [r.id, i]))
+  return JSON.stringify([key, s.canvas?.w, s.canvas?.h,
+    (s.regions || []).map((r) => [r.x, r.y, r.w, r.h, r.kind || 'obj', r.text, r.cid, r.speaker, r.desc, r.outfit, r.tags, r.label]),
+    (s.chars || []).map((c) => [c.id, c.name, c.trigger, c.guide, c.outfit]),
+    (s.relations || []).map((rel) => [rel.ids.map((id) => indices.get(id) ?? id), rel.text]),
+  ])
+}
+
+// Replay the selected batch against a temporary index for both preview and import.
+export function planImport(list: Candidate[], mode: ConflictMode) {
+  const byId = new Map(doc.sets.map((s) => [s.id, s]))
+  const byKey = new Map<string, Set<PromptSet>>()
+  function index(s: PromptSet) {
+    const key = setKey(s)
+    if (!key) return
+    if (!byKey.has(key)) byKey.set(key, new Set())
+    byKey.get(key)!.add(s)
+  }
+  doc.sets.forEach(index)
+  return list.map((c) => {
+    const existing = byId.get(c.set.id)
+    const conflict = !!existing
+    const key = setKey(c.set)
+    const target = existing && key && setKey(existing) === key ? existing : byKey.get(key)?.values().next().value
+    const action = existing && mode !== 'copy' ? mode : target ? 'merge' : 'add'
+    const set = action === 'add' && existing ? { ...c.set, id: uid('s'), name: c.set.name + '（导入）' } : c.set
+    if (c.pick && (action === 'add' || action === 'overwrite')) {
+      if (existing && action === 'overwrite') byKey.get(setKey(existing))?.delete(existing)
+      byId.set(set.id, set)
+      index(set)
+    }
+    return { ...c, set, conflict, action, dupOf: action === 'merge' ? target?.name : undefined, targetId: target?.id }
+  })
+}
+
 function fixSet(raw: any): PromptSet | null {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.tags)) return null
   const base = newSet(String(raw.name || '导入'))
@@ -105,15 +145,9 @@ export async function readFiles(files: File[]): Promise<{ list: Candidate[]; dic
   const list: Candidate[] = []
   const dict: Record<string, string> = {}
   const errors: string[] = []
-  const seen = new Set(doc.sets.map((s) => s.id))
-  const keys = new Map(doc.sets.map((s) => [promptKey(s.tags, s.negative), s.name]))
   const push = (set: PromptSet, images: Record<string, string>, source: string) => {
-    const conflict = seen.has(set.id)
-    seen.add(set.id)
-    const k = promptKey(set.tags, set.negative)
-    const dupOf = keys.get(k)
-    if (!dupOf) keys.set(k, set.name)
-    list.push({ set, images, source, conflict, dupOf, pick: true })
+    setKey(set) // catch malformed layouts in this file, not during import
+    list.push({ set, images, source, conflict: false, pick: true })
   }
   const stem = (f: File) => f.name.replace(/\.[^.]+$/, '')
 
@@ -131,6 +165,7 @@ export async function readFiles(files: File[]): Promise<{ list: Candidate[]; dic
       } else if (/\.txt$/i.test(f.name)) {
         const s = newSet(stem(f))
         s.tags = tagsFromPrompt(await f.text(), lookup)
+        if (!s.tags.length) { errors.push(`${f.name}：没有可导入的提示词`); continue }
         push(s, {}, f.name)
       } else {
         const b = normalize(JSON.parse(await f.text()))
@@ -150,6 +185,7 @@ export async function readFiles(files: File[]): Promise<{ list: Candidate[]; dic
       errors.push(`${f.name}：${e?.message || e}`)
     }
   }
+  planImport(list, 'copy').forEach(({ conflict, dupOf }, i) => Object.assign(list[i], { conflict, dupOf }))
   return { list, dict, errors }
 }
 
@@ -166,13 +202,12 @@ async function imageSet(set: PromptSet): Promise<Set<string>> {
 export async function applyImport(list: Candidate[], dict: Record<string, string>, mode: ConflictMode): Promise<{ added: PromptSet[]; skipped: number; merged: number; shotsAdded: number }> {
   const added: PromptSet[] = []
   let skipped = 0, merged = 0, shotsAdded = 0
-  const byKey = new Map(doc.sets.map((s) => [promptKey(s.tags, s.negative), s]))
-  for (const c of list) {
+  for (const c of planImport(list, mode)) {
     if (!c.pick) continue
-    // same prompt already here (or imported earlier in this batch): don't duplicate, just add its new images
-    const key = promptKey(c.set.tags, c.set.negative)
-    const target = byKey.get(key)
-    if (target) {
+    if (c.action === 'skip') { skipped++; continue }
+    if (c.action === 'merge') {
+      const target = doc.sets.find((s) => s.id === c.targetId)
+      if (!target || !c.set.shots?.length) { skipped++; continue }
       const have = await imageSet(target)
       let n = 0
       for (const x of c.set.shots || []) {
@@ -188,11 +223,6 @@ export async function applyImport(list: Candidate[], dict: Record<string, string
       continue
     }
     const s = clone(c.set)
-    const existing = doc.sets.findIndex((x) => x.id === s.id)
-    if (existing >= 0) {
-      if (mode === 'skip') { skipped++; continue }
-      if (mode === 'copy') { s.id = uid('s'); s.name += '（导入）' }
-    }
     const shots = []
     for (const x of s.shots || []) {
       const data = c.images[x.id]
@@ -203,7 +233,7 @@ export async function applyImport(list: Candidate[], dict: Record<string, string
     }
     s.shots = shots.length ? shots : undefined
     s.updatedAt = Date.now()
-    if (existing >= 0 && mode === 'overwrite') {
+    if (c.action === 'overwrite') {
       const pos = doc.sets.findIndex((x) => x.id === s.id)
       removeSets([s.id]) // also frees its old images
       doc.sets.splice(Math.max(0, pos), 0, s)
@@ -211,7 +241,6 @@ export async function applyImport(list: Candidate[], dict: Record<string, string
       doc.sets.unshift(s)
     }
     added.push(s)
-    byKey.set(key, s)
   }
   for (const [k, v] of Object.entries(dict)) if (!doc.dict[k]) doc.dict[k] = v
   return { added, skipped, merged, shotsAdded }

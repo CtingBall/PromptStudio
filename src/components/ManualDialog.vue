@@ -5,7 +5,7 @@ const emit = defineEmits<{ (e: 'close'): void }>()
 const TABS = [
   { id: 'start', label: '快速上手' },
   { id: 'status', label: '状态与引导' },
-  { id: 'format', label: '三种写法' },
+  { id: 'format', label: '四种写法' },
   { id: 'features', label: '功能一览' },
   { id: 'ai', label: 'AI 与模型' },
   { id: 'data', label: '数据与更新' },
@@ -25,7 +25,7 @@ const tab = ref<(typeof TABS)[number]['id']>('start')
         <button v-for="t in TABS" :key="t.id" :class="{ on: tab === t.id }" @click="tab = t.id">{{ t.label }}</button>
       </div>
 
-      <div class="manual-body">
+      <div :key="tab" class="manual-body">
         <template v-if="tab === 'status'">
           <h4>提示词组的四种状态</h4>
           <p>左侧列表每组名字前有一个彩色小点，搜索框下面的四个按钮可以只看某一种状态：</p>
@@ -41,7 +41,7 @@ const tab = ref<(typeof TABS)[number]['id']>('start')
           <h4>新手引导</h4>
           <p>第一次打开和每次大版本界面更新后会自动弹出一次引导。之后想再看，点左侧功能栏的「教程」。</p>
         </template>
-        <template v-if="tab === 'start'">
+        <template v-else-if="tab === 'start'">
           <h4>三步开始</h4>
           <ol>
             <li><b>接上 AI</b>：点左侧功能栏的「设置」，填 API 地址、Key 和模型（OpenAI 兼容接口都行，官方或中转站），点「测试连接」。不接 AI 也能用，只是不能自动翻译和生成。</li>
@@ -57,8 +57,8 @@ const tab = ref<(typeof TABS)[number]['id']>('start')
         </template>
 
         <template v-else-if="tab === 'format'">
-          <p>一键生成时可以选三种写法。选哪种主要看你用的画图模型的<b>文本编码器</b>：老的 CLIP 编码器认标签，新的大语言模型编码器读得懂句子。</p>
-          <table>
+          <p>一键生成时可以选四种写法。选哪种主要看你用的画图模型的<b>文本编码器</b>：老的 CLIP 编码器认标签，新的大语言模型编码器读得懂句子。</p>
+          <table><tbody>
             <tr><th style="width: 14%">写法</th><th>优势</th><th>缺点</th><th style="width: 24%">适合</th></tr>
             <tr><td><b>标签</b><br /><code>1girl, red umbrella, rain, neon lights</code></td>
               <td>模型训练时就是这样标的，词义稳定、好控制；改一个词只影响一处；加权 <code>(tag:1.3)</code> 直接有效；短，不容易超长。</td>
@@ -76,7 +76,7 @@ const tab = ref<(typeof TABS)[number]['id']>('start')
               <td>来自 KohakuGBC，分两层：<b>全局</b>（不画框）写整图描述和镜头、场景、光影、画风标签；<b>局部</b>（画框）每个人物、物品、文字一个框，人物框里写全动作、表情、服装、配饰，并带自己的标签。框之间还有「关系」行（谁对谁做什么），最后一行是质量/年代/分级（设置里可改）。多人物、多物体时属性最不容易串，位置最准。选它会自动生成画框，框的标签和关系在画框区可以改。</td>
               <td>只有专门用 GBC 标注训练过的模型认得（如 MOSS-Image-heal）；其他模型会把坐标当成乱码；最长，框要摆得合理。</td>
               <td>MOSS-Image-heal 等 KohakuGBC 训练的模型。生成后点画框区的「复制 GBC」拿到成品</td></tr>
-          </table>
+          </tbody></table>
           <h4>怎么选</h4>
           <ul>
             <li>用二次元 SDXL 系、带角色 LoRA 出图：<b>标签</b>。</li>
@@ -87,7 +87,7 @@ const tab = ref<(typeof TABS)[number]['id']>('start')
         </template>
 
         <template v-else-if="tab === 'features'">
-          <table>
+          <table><tbody>
             <tr><th style="width: 22%">功能</th><th>说明</th></tr>
             <tr><td>✨ 一键生成</td><td>三种模式：写主题生成、把乱糟糟的原始提示词整理成分段结构、按你画的框生成。可以带参考图，可选同时生成画框布局。</td></tr>
             <tr><td>分段结构</td><td>提示词按 镜头 / 角色 / 表情 / 动作 / 服装 / 场景 / 光影 / 画风 分段，可以折叠、拖动排序、跨段拖标签。</td></tr>
@@ -100,7 +100,7 @@ const tab = ref<(typeof TABS)[number]['id']>('start')
             <tr><td>返图参数</td><td>PNG / JPG / WebP 里的模型、LoRA、步数、CFG、种子、尺寸会自动读出来；列表里可按模型/LoRA 名搜索。</td></tr>
             <tr><td>▦ 画框一览</td><td>有画框的组在列表里有缩略框图和「▦ N框」标记，尺子按钮只看有画框的组；卡片放大后图片边缘显示写法、画框、分级。</td></tr>
             <tr><td>导入 / 导出 / 🔗 分享</td><td>导出 JSON（可带图）给自己备份；分享码或 Gist 链接发给别人，不含图片和 Key。</td></tr>
-          </table>
+          </tbody></table>
         </template>
 
         <template v-else-if="tab === 'ai'">
@@ -121,7 +121,7 @@ const tab = ref<(typeof TABS)[number]['id']>('start')
           <p class="muted">Key 只存在你自己电脑上，导出和分享都不会带出去。</p>
         </template>
 
-        <template v-else>
+        <template v-else-if="tab === 'data'">
           <ul>
             <li>数据存在本机，桌面版更新不会丢失。</li>
             <li>想换电脑或备份：设置 → 「备份全部数据」，或「导出」时选全部。</li>

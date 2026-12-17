@@ -215,21 +215,34 @@ export function removeTag(set: PromptSet, id: string): void {
 // ---- version history: saved before every AI rewrite / bulk change ----
 const HISTORY_MAX = 15
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v))
+type LayoutVersion = SetVersion & { layout?: Pick<PromptSet, 'canvas' | 'chars' | 'relations'> }
 export function snapshot(set: PromptSet, label: string): void {
-  const v: SetVersion = { at: Date.now(), label, name: set.name, tags: clone(set.tags), negative: set.negative,
-    regions: set.regions?.length ? clone(set.regions) : undefined }
+  const v: LayoutVersion = clone({ at: Date.now(), label, name: set.name, tags: set.tags, negative: set.negative,
+    regions: set.regions?.length ? set.regions : undefined,
+    layout: { canvas: set.canvas, chars: set.chars, relations: set.relations } })
   const h = set.history || []
-  const last = h[0]
+  const last: LayoutVersion | undefined = h[0]
   // skip if nothing changed since the last saved version
-  if (last && JSON.stringify(last.tags) === JSON.stringify(v.tags) && last.negative === v.negative) return
+  if (last && last.name === v.name && last.negative === v.negative && JSON.stringify(last.tags) === JSON.stringify(v.tags)
+    && JSON.stringify(last.regions) === JSON.stringify(v.regions) && JSON.stringify(last.layout) === JSON.stringify(v.layout)) return
   set.history = [v, ...h].slice(0, HISTORY_MAX)
 }
-export function restoreVersion(set: PromptSet, v: SetVersion): void {
+export function restoreVersion(set: PromptSet, v: LayoutVersion): void {
   snapshot(set, '回退前')
   set.name = v.name
   set.tags = clone(v.tags)
   set.negative = v.negative
-  if (v.regions) set.regions = clone(v.regions)
+  set.regions = v.regions?.length ? clone(v.regions) : undefined
+  if (v.layout) {
+    const { canvas, chars, relations } = clone(v.layout)
+    set.canvas = canvas
+    set.chars = chars
+    set.relations = relations
+  } else {
+    // Older snapshots only recorded boxes. Don't leave dangling relation endpoints.
+    const ids = new Set(set.regions?.map((r) => r.id))
+    set.relations = set.relations?.filter((rel) => rel.ids.every((id) => ids.has(id)))
+  }
   touch(set)
 }
 

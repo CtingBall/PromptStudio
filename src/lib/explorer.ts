@@ -1,12 +1,61 @@
 // Windows-Explorer-like selection for an ordered list of item keys:
 // click / Ctrl+click / Shift+click / Ctrl+Shift+click, keyboard moves and rubber-band selection.
-import { ref, type Ref } from 'vue'
+import { computed, ref, type Ref } from 'vue'
+import { promptKey } from './tags'
+import type { PromptSet } from './types'
+
+export const SMART_FILTERS = {
+  recursive: '含子文件夹', loose: '未归档', unlabeled: '无标签', duplicates: '重复提示词',
+  shots: '有返图', noShots: '无返图', empty: '无提示词',
+}
+export type SmartFilter = keyof typeof SMART_FILTERS | ''
+
+// Match the importer's prompt fingerprint, but never group blank drafts together.
+export function duplicateIds(sets: PromptSet[]) {
+  const first = new Map<string, string>(), ids = new Set<string>()
+  for (const s of sets) {
+    const key = promptKey(s.tags, s.negative)
+    if (key === '##') continue
+    const id = first.get(key)
+    if (id === undefined) first.set(key, s.id)
+    else { ids.add(id); ids.add(s.id) }
+  }
+  return ids
+}
+
+export function matchesSmart(s: PromptSet, filter: SmartFilter, duplicates?: Set<string>): boolean {
+  switch (filter) {
+    case 'loose': return !s.folder
+    case 'unlabeled': return !s.labels?.some(l => l.trim())
+    case 'duplicates': return !!duplicates?.has(s.id)
+    case 'shots': return !!s.shots?.length
+    case 'noShots': return !s.shots?.length
+    case 'empty': return !s.tags.some(t => t.en.trim())
+    default: return true
+  }
+}
+
+export function normalizedPath(path: string) {
+  return path.split('/').map(x => x.trim()).filter(Boolean).join('/')
+}
+
+export function moveError(paths: string[], target: string, existing: string[]): string {
+  const taken = new Set(existing)
+  for (const path of paths) {
+    if (target === path || target.startsWith(path + '/')) return '不能移到自身或自己的子文件夹'
+    const to = [target, path.split('/').pop()].filter(Boolean).join('/')
+    if (to !== path && taken.has(to)) return `目标已存在同名文件夹：${to}`
+    taken.add(to)
+  }
+  return ''
+}
 
 export function useSelection(order: () => string[]) {
   const sel = ref<string[]>([])
   const anchor = ref('')   // start of Shift ranges
   const focus = ref('')    // keyboard cursor
-  const has = (k: string) => sel.value.includes(k)
+  const selected = computed(() => new Set(sel.value))
+  const has = (k: string) => selected.value.has(k)
   function range(a: string, b: string): string[] {
     const o = order()
     let i = o.indexOf(a), j = o.indexOf(b)
@@ -23,21 +72,30 @@ export function useSelection(order: () => string[]) {
       return false
     }
     anchor.value = k
-    if (e.ctrlKey || e.metaKey) { toggle(k); return false }
+    if (e.ctrlKey || e.metaKey) { toggle(k); if (sel.value.length) anchor.value = k; return false }
     sel.value = [k]
     return true
   }
-  function toggle(k: string) { sel.value = has(k) ? sel.value.filter((x) => x !== k) : [...sel.value, k]; focus.value = k }
+  function toggle(k: string) {
+    sel.value = has(k) ? sel.value.filter((x) => x !== k) : [...sel.value, k]
+    focus.value = anchor.value = has(k) ? k : sel.value.at(-1) || ''
+  }
   function set(keys: string[], a = keys[0] || '') { sel.value = [...keys]; anchor.value = a; focus.value = keys[keys.length - 1] || a }
-  function clear() { sel.value = [] }
-  function all() { sel.value = order() }
-  function prune() { const o = new Set(order()); sel.value = sel.value.filter((k) => o.has(k)) }
+  function clear() { set([]) }
+  function all() { set(order()) }
+  function prune() {
+    const o = new Set(order())
+    sel.value = sel.value.filter((k) => o.has(k))
+    if (!has(focus.value)) focus.value = sel.value.at(-1) || ''
+    if (!sel.value.length || !o.has(anchor.value)) anchor.value = sel.value[0] || ''
+  }
   /** Move the keyboard cursor by `d` items; with shift extend the selection from the anchor. */
   function move(d: number, shift: boolean): string {
     const o = order()
     if (!o.length) return ''
     const i = o.indexOf(focus.value)
-    const n = i < 0 ? (d > 0 ? 0 : o.length - 1) : Math.max(0, Math.min(o.length - 1, i + d))
+    const n = d === Infinity ? o.length - 1 : d === -Infinity ? 0
+      : i < 0 ? (d > 0 ? 0 : o.length - 1) : Math.max(0, Math.min(o.length - 1, i + d))
     const k = o[n]
     if (shift && anchor.value) { focus.value = k; sel.value = range(anchor.value, k) }
     else { sel.value = [k]; anchor.value = k; focus.value = k }

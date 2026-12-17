@@ -16,6 +16,7 @@ interface SlimSet {
   name: string; category?: Category; folder?: string; labels?: string[]
   tags: Array<{ en: string; zh?: string; w?: number; s?: string }>
   negative?: string; regions?: Array<Omit<Region, 'id'>>; canvas?: { w: number; h: number }; chars?: Char[]
+  relations?: { boxes: number[]; text: string }[]
 }
 interface Pack { app: 'prompt-studio'; v: 1; sets: SlimSet[] }
 
@@ -23,13 +24,16 @@ export interface ShareOpts { zh: boolean; regions: boolean; meta: boolean }
 export const DEFAULT_SHARE: ShareOpts = { zh: true, regions: true, meta: true }
 
 function slim(s: PromptSet, o: ShareOpts = DEFAULT_SHARE): SlimSet {
+  const indices = new Map(s.regions?.map((r, i) => [r.id, i]))
   return {
     name: s.name, category: s.category, folder: o.meta ? s.folder || undefined : undefined, labels: o.meta && s.labels?.length ? s.labels : undefined,
     tags: s.tags.map((t) => ({ en: t.en, zh: o.zh ? t.zh || undefined : undefined, w: t.weight !== 1 ? t.weight : undefined, s: t.section || undefined })),
     negative: s.negative || undefined,
-    regions: o.regions && s.regions?.length ? s.regions.map(({ x, y, w, h, text, kind, cid, speaker, desc }) => ({ x, y, w, h, text, kind, cid, speaker, desc })) : undefined,
-    chars: o.regions && s.chars?.length ? s.chars : undefined,
-    canvas: o.regions && s.regions?.length ? s.canvas : undefined,
+    regions: o.regions && s.regions?.length ? s.regions.map(({ x, y, w, h, text, kind, cid, speaker, desc, outfit, tags, label }) =>
+      ({ x, y, w, h, text, kind, cid, speaker, desc, outfit, tags, label })) : undefined,
+    chars: o.regions && s.chars?.length ? s.chars.map(({ id, name, trigger, guide, outfit }) => ({ id, name, trigger, guide, outfit })) : undefined,
+    canvas: o.regions ? s.canvas : undefined,
+    relations: o.regions && s.relations?.length ? s.relations.map((rel) => ({ boxes: rel.ids.map((id) => indices.get(id) ?? -1), text: rel.text })) : undefined,
   }
 }
 
@@ -74,8 +78,14 @@ function toSets(obj: any): PromptSet[] {
     const regions: Region[] = (Array.isArray(s?.regions) ? s.regions : []).slice(0, 50).map((r: any) => {
       const x = num01(r?.x), y = num01(r?.y)
       return { id: uid('r'), x, y, w: Math.min(1 - x, num01(r?.w)), h: Math.min(1 - y, num01(r?.h)), text: str(r?.text, 1000),
-        kind: ['char', 'text'].includes(r?.kind) ? r.kind : undefined,
+        kind: ['obj', 'char', 'text'].includes(r?.kind) ? r.kind : undefined,
+        tags: str(r?.tags, 2000) || undefined, label: str(r?.label, 100) || undefined,
         cid: str(r?.cid, 4) || undefined, speaker: str(r?.speaker, 4) || undefined, desc: str(r?.desc, 600) || undefined, outfit: str(r?.outfit, 300) || undefined }
+    })
+    const relations = (Array.isArray(s?.relations) ? s.relations : []).slice(0, 200).flatMap((rel: any) => {
+      const boxes = rel?.boxes
+      if (!Array.isArray(boxes) || boxes.length < 2 || boxes.length > regions.length || !boxes.every((i) => Number.isInteger(i) && regions[i])) return []
+      return [{ ids: boxes.map((i) => regions[i].id), text: str(rel.text, 1000) }]
     })
     const cw = Number(s?.canvas?.w), ch = Number(s?.canvas?.h)
     return {
@@ -85,8 +95,10 @@ function toSets(obj: any): PromptSet[] {
       labels: Array.isArray(s?.labels) ? s.labels.map((l: unknown) => str(l, 40)).filter(Boolean).slice(0, 30) : undefined,
       tags, negative: str(s?.negative, 4000),
       regions: regions.length ? regions : undefined,
-      chars: Array.isArray(s?.chars) ? s.chars.slice(0, 8).map((c: any) => ({ id: str(c?.id, 4), name: str(c?.name, 40), trigger: str(c?.trigger, 80) || undefined })).filter((c: Char) => c.id && c.name) : undefined,
-      canvas: regions.length && cw > 0 && ch > 0 && cw <= 8192 && ch <= 8192 ? { w: Math.round(cw), h: Math.round(ch) } : regions.length ? { w: 1024, h: 1024 } : undefined,
+      relations: relations.length ? relations : undefined,
+      chars: Array.isArray(s?.chars) ? s.chars.slice(0, 8).map((c: any) => ({ id: str(c?.id, 4), name: str(c?.name, 40), trigger: str(c?.trigger, 80) || undefined,
+        guide: str(c?.guide, 2000) || undefined, outfit: str(c?.outfit, 300) || undefined })).filter((c: Char) => c.id && c.name) : undefined,
+      canvas: cw >= 1 && ch >= 1 && cw <= 8192 && ch <= 8192 ? { w: Math.round(cw), h: Math.round(ch) } : regions.length ? { w: 1024, h: 1024 } : undefined,
       createdAt: now, updatedAt: now,
     }
   })

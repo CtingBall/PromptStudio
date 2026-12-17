@@ -12,11 +12,17 @@ export function exifUserComment(buf: Uint8Array): string {
       p += 2 + len
     }
   } else if (String.fromCharCode(...buf.subarray(0, 4)) === 'RIFF' && String.fromCharCode(...buf.subarray(8, 12)) === 'WEBP') {
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
     let p = 12
     while (p + 8 <= buf.length) {
       const id = String.fromCharCode(...buf.subarray(p, p + 4))
-      const len = buf[p + 4] | (buf[p + 5] << 8) | (buf[p + 6] << 16) | (buf[p + 7] << 24)
-      if (id === 'EXIF') { tiff = p + 8; if (String.fromCharCode(...buf.subarray(tiff, tiff + 4)) === 'Exif') tiff += 6; break }
+      const len = view.getUint32(p + 4, true)
+      if (p + 8 + len > buf.length) return ''
+      if (id === 'EXIF') {
+        buf = buf.subarray(p + 8, p + 8 + len)
+        tiff = String.fromCharCode(...buf.subarray(0, 6)) === 'Exif\0\0' ? 6 : 0
+        break
+      }
       p += 8 + len + (len & 1)
     }
   }
@@ -27,6 +33,7 @@ export function exifUserComment(buf: Uint8Array): string {
   const find = (ifd: number, tag: number): [number, number] | null => {
     if (ifd + 2 > buf.length - tiff) return null
     const n = u16(ifd)
+    if (ifd + 2 + n * 12 > buf.length - tiff) return null
     for (let i = 0; i < n; i++) {
       const e = ifd + 2 + i * 12
       if (u16(e) === tag) return [u32(e + 4), u32(e + 8)] // count, value/offset
@@ -36,7 +43,7 @@ export function exifUserComment(buf: Uint8Array): string {
   const exif = find(u32(4), 0x8769)
   if (!exif) return ''
   const uc = find(exif[1], 0x9286)
-  if (!uc || uc[0] <= 8) return ''
+  if (!uc || uc[0] <= 8 || uc[1] + uc[0] > buf.length - tiff) return ''
   const start = tiff + uc[1], data = buf.subarray(start + 8, start + uc[0])
   const head = String.fromCharCode(...buf.subarray(start, start + 7))
   if (head.startsWith('UNICODE')) {
@@ -62,6 +69,7 @@ export async function readPngText(file: File): Promise<Record<string, string>> {
   let p = 8
   while (p + 8 <= buf.length) {
     const len = dv.getUint32(p)
+    if (p + 12 + len > buf.length) break
     const type = latin.decode(buf.subarray(p + 4, p + 8))
     const data = buf.subarray(p + 8, p + 8 + len)
     if (type === 'tEXt') {
@@ -82,6 +90,41 @@ export async function readPngText(file: File): Promise<Record<string, string>> {
 
 export interface GenMeta { positive: string; negative: string; params: string; raw: string }
 
+// Node IDs reflect creation order, not polarity. Follow conditioning links instead,
+// including common pass-through nodes and ControlNet's two outputs.
+function comfyPrompts(graph: Record<string, any>) {
+  function resolve(link: unknown): string {
+    const seen = new Set<string>()
+    while (Array.isArray(link) && seen.size < 64) {
+      const [id, output] = link
+      if (seen.has(id)) break
+      seen.add(id)
+      const node = graph[id], inputs = node?.inputs
+      if (!inputs || /ConditioningZeroOut/i.test(node.class_type)) break
+      if (/CLIPTextEncode/i.test(node.class_type)) {
+        const text = inputs.text ?? inputs.text_g ?? inputs.text_l
+        return typeof text === 'string' ? text.trim() : ''
+      }
+      link = inputs.conditioning ?? inputs[output === 1 ? 'negative' : 'positive']
+    }
+    return ''
+  }
+  let linked = false
+  const nodes = Object.values(graph)
+  for (const node of nodes) {
+    if (!/sampler|guider/i.test(node?.class_type) || !node.inputs) continue
+    const { positive, negative, conditioning } = node.inputs
+    if (!positive && !negative && !conditioning) continue
+    linked = true
+    const text = resolve(positive ?? conditioning)
+    if (text) return { positive: text, negative: resolve(negative) }
+  }
+  // Never substitute a known negative or a disconnected node for unresolved positive text.
+  if (linked) return null
+  const texts = nodes.filter(n => /CLIPTextEncode/i.test(n?.class_type) && typeof n.inputs?.text === 'string')
+  return texts.length ? { positive: texts[0].inputs.text, negative: texts[1]?.inputs.text || '' } : null
+}
+
 export function parseGenMeta(t: Record<string, string>): GenMeta | null {
   const a = t.parameters
   if (a) {
@@ -97,12 +140,20 @@ export function parseGenMeta(t: Record<string, string>): GenMeta | null {
   }
   if (t.prompt) {
     try {
-      const g = JSON.parse(t.prompt) as Record<string, any>
-      const texts = Object.values(g)
-        .filter((n) => /CLIPTextEncode/i.test(n?.class_type || '') && typeof n?.inputs?.text === 'string')
-        .map((n) => n.inputs.text as string)
-      if (texts.length) return { positive: texts[0], negative: texts[1] || '', params: 'ComfyUI', raw: t.prompt }
+      const texts = comfyPrompts(JSON.parse(t.prompt))
+      if (texts) return { ...texts, params: 'ComfyUI', raw: t.prompt }
     } catch { /* not JSON */ }
+  }
+  if (t.Comment) {
+    try {
+      const nai = JSON.parse(t.Comment)
+      const positive = t.Description || (typeof nai?.prompt === 'string' && nai.prompt)
+      if (positive) {
+        const negative = typeof nai?.uc === 'string' ? nai.uc : ''
+        const raw = negative ? positive + '\nNegative prompt: ' + negative : positive
+        return { positive, negative, raw, params: t.Comment }
+      }
+    } catch { /* plain-text comments are valid */ }
   }
   if (t.Description) return { positive: t.Description, negative: '', params: t.Comment || '', raw: t.Description }
   return null

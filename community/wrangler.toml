@@ -1,0 +1,19 @@
+name = "prompt-studio-community"
+main = "worker.ts"
+compatibility_date = "2025-10-01"
+
+[vars]
+REPO = "CtingBall/PromptStudio-Community"
+BOT = "promptstudio-community-ct[bot]"
+APP_ID = "6265057"
+INSTALLATION_ID = "194030995"
+
+[[ratelimits]]
+name = "READ_LIMIT"
+namespace_id = "1001"
+simple = { limit = 20, period = 60 }
+
+[[ratelimits]]
+name = "WRITE_LIMIT"
+namespace_id = "1002"
+simple = { limit = 2, period = 60 }

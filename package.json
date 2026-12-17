@@ -1,16 +1,16 @@
 {
   "name": "prompt-studio",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --configLoader runner --strictPort",
     "app": "electron . --dev",
-    "build": "vue-tsc -b && vite build",
-    "dist": "vue-tsc -b && vite build && electron-builder --win --publish never",
-    "release": "vue-tsc -b && vite build && electron-builder --win --publish always",
+    "build": "vue-tsc -b && vite build --configLoader runner",
+    "dist": "vue-tsc -b && vite build --configLoader runner && electron-builder --win --publish never",
+    "release": "vue-tsc -b && vite build --configLoader runner && electron-builder --win --publish always",
     "preview": "vite preview",
-    "test": "node --import ./tests/resolve-ts.mjs --test --experimental-test-isolation=none tests/core.test.ts"
+    "test": "node --import ./tests/resolve-ts.mjs --test --experimental-test-isolation=none tests/core.test.ts tests/explorer.test.ts tests/reverse.test.ts tests/community.test.ts tests/recovery.test.ts"
   },
   "dependencies": {
     "electron-updater": "^6.8.11"

@@ -5,6 +5,9 @@ import { autoBackupOnUpdate, backupAll, APP_VERSION, IS_DESKTOP } from './lib/au
 import { ui, THEMES, dragSplit, clampW } from './lib/ui'
 import TagChip from './components/TagChip.vue'
 import GenerateDialog from './components/GenerateDialog.vue'
+import ReverseDialog from './components/ReverseDialog.vue'
+import CommunityDialog from './components/CommunityDialog.vue'
+import { serializeTags } from './lib/tags'
 import Sidebar from './components/Sidebar.vue'
 import Gallery from './components/Gallery.vue'
 import AiTools from './components/AiTools.vue'
@@ -98,6 +101,12 @@ async function manualBackup() {
 // ---- layout / appearance ----
 const showOut = ref(false)
 const showShare = ref(false)
+const panel = ref<'' | 'reverse' | 'community'>('')
+const sidebar = ref<InstanceType<typeof Sidebar>>()
+function reveal(id: string) {
+  selectedId.value = id
+  sidebar.value?.reveal(id)
+}
 function startSide(e: PointerEvent) {
   dragSplit(e, () => ui.sideW, (v) => (ui.sideW = clampW(v, 180, Math.max(520, window.innerWidth - 640))), 1)
 }
@@ -127,7 +136,7 @@ function importMeta(m: { positive: string; negative: string; shotId?: string; ra
   // keep the source image as a result shot of the new set (image is shared, deletion is ref-checked)
   if (m.shotId) s.shots = [{ id: m.shotId, at: Date.now(), meta: m.raw }]
   doc.sets.unshift(s)
-  selectedId.value = s.id
+  reveal(s.id)
   if (settings().autoTranslate) translateMissing(true)
 }
 const labelText = ref('')
@@ -236,15 +245,20 @@ async function retranslateAll() {
   }
 }
 
-async function copyPrompt(headers = true) {
-  if (!current.value) return
+async function copyText(text: string, label: string) {
+  const source = current.value
+  if (!source || !text.trim()) return flash(label + '为空')
   try {
-    await navigator.clipboard.writeText(promptText(current.value, headers))
-    markCopied(current.value); burstHere()
-    flash(headers ? '已复制（带分段标题）' : '已复制（单行）')
-  } catch (e: any) {
-    flash('复制失败：' + (e?.message || e))
-  }
+    await navigator.clipboard.writeText(text)
+    markCopied(source); burstHere(); flash('已复制' + label)
+  } catch { flash('无法写入剪贴板，请检查权限') }
+}
+function copyPair() {
+  const source = current.value
+  if (source) return copyText([promptText(source, false), source.negative.trim() && 'Negative prompt: ' + source.negative.trim()].filter(Boolean).join('\n'), '正负向提示词')
+}
+async function copyPrompt(headers = true) {
+  if (current.value) await copyText(promptText(current.value, headers), headers ? '分段提示词' : '单行提示词')
 }
 
 // Chips grouped by section so the 【Section】 layout is visible while editing.
@@ -412,7 +426,7 @@ function applyGenerated(p: { name: string; prefix: string; sections: GenSection[
   set.tags = buildTags(p.prefix, p.sections)
   set.negative = p.negative.join(', ')
   doc.sets.unshift(set)
-  selectedId.value = set.id
+  reveal(set.id)
   showGen.value = false
   burst({ x: innerWidth / 2, y: innerHeight / 3 }, 20)
   if (settings().autoTranslate) translateMissing(true)
@@ -447,10 +461,11 @@ function bboxJson(s: PromptSet): string {
   }, null, 2)
 }
 async function copyBboxes() {
-  if (!current.value) return
+  const s = current.value
+  if (!s) return
   try {
-    await navigator.clipboard.writeText(bboxJson(current.value))
-    markCopied(current.value); burstHere()
+    await navigator.clipboard.writeText(bboxJson(s))
+    markCopied(s); burstHere()
     flash('已复制框坐标 JSON')
   } catch (e: any) {
     flash('复制失败：' + (e?.message || e))
@@ -497,7 +512,7 @@ async function copyGbc() {
   if (!s) return
   try {
     await navigator.clipboard.writeText(gbcText(s, settings().gbcTail ?? DEFAULT_GBC_TAIL))
-    markCopied(current.value); burstHere()
+    markCopied(s); burstHere()
     flash('已复制 GBC 格式：直接粘进正向提示词（MOSS-Image-heal 等）')
   } catch (e: any) {
     flash('复制失败：' + (e?.message || e))
@@ -508,7 +523,7 @@ async function copyMoss() {
   if (!s) return
   try {
     await navigator.clipboard.writeText(mossJson(s, promptText(s, false), doc.settings.firstLine || ''))
-    markCopied(current.value); burstHere()
+    markCopied(s); burstHere()
     const w = checkLayout(s.regions || [])
     flash('已复制 MOSS 布局 JSON：直接粘进正向提示词（文本编码器）' + (w.length ? '。⚠ ' + w.join('；') : ''), w.length ? 7000 : 3500)
   } catch (e: any) {
@@ -516,11 +531,12 @@ async function copyMoss() {
   }
 }
 async function copyComfy() {
-  if (!current.value) return
+  const s = current.value
+  if (!s) return
   try {
-    await navigator.clipboard.writeText(elementsJson(current.value))
-    markCopied(current.value); burstHere()
-    const w = checkLayout(current.value.regions || [])
+    await navigator.clipboard.writeText(elementsJson(s))
+    markCopied(s); burstHere()
+    const w = checkLayout(s.regions || [])
     flash('已复制：粘进文本节点 → 接到 Create Bounding Boxes 的 bboxes' + (w.length ? '。⚠ ' + w.join('；') : ''), w.length ? 7000 : 3500)
   } catch (e: any) {
     flash('复制失败：' + (e?.message || e))
@@ -609,7 +625,7 @@ function applyRaw() {
 function newBlank() { const s = newSet('未命名'); doc.sets.unshift(s); selectedId.value = s.id }
 function dupSet(id: string) {
   const c = duplicateSet(id)
-  if (c) selectedId.value = c.id
+  if (c) reveal(c.id)
 }
 function clampMaxImages() {
   doc.settings.maxImages = Math.min(8, Math.max(1, Math.round(Number(doc.settings.maxImages) || 4)))
@@ -621,6 +637,8 @@ function clampMaxImages() {
     <div class="body">
       <nav class="rail" data-tour="rail">
         <button class="rail-brand" title="千夏绘卷 Chinatsu Scroll" @click="tapVer"><img src="/art/avatar-sm.webp" alt="" /></button>
+        <button class="rail-btn hot" title="读取图内参数或用 AI 反推" @click="panel = 'reverse'"><Icon name="camera" /><span>图片反推</span></button>
+        <button class="rail-btn" title="浏览与匿名投稿" @click="panel = 'community'"><Icon name="speech" /><span>公共区</span></button>
         <button class="rail-btn hot" data-tour="gen" title="用一句话或参考图让 AI 写一整组提示词" @click="openGen('theme')">
           <Icon name="sparkles" /><span>一键生成</span><i v-if="isNew('gen')" class="dot" /></button>
         <button class="rail-btn" title="导入提示词组 / 备份文件" @click="openXfer('import')"><Icon name="import" /><span>导入</span></button>
@@ -635,7 +653,7 @@ function clampMaxImages() {
         <button class="rail-btn" title="设置（API、外观、数据）" @click="showSettings = true"><Icon name="gear" /><span>设置</span><i v-if="!doc.settings.apiKey" class="dot" title="还没填 API Key" /></button>
         <small class="rail-ver" @click="tapVer">V{{ APP_VERSION }}</small>
       </nav>
-      <Sidebar v-model:selected="selectedId" @toast="flash" @export="openXfer('export', $event)" />
+      <Sidebar ref="sidebar" v-model:selected="selectedId" @toast="flash" @export="openXfer('export', $event)" />
       <div class="splitter" title="拖动调整宽度" @pointerdown="startSide" @dblclick="ui.sideW = 280" />
 
       <main v-if="current" :key="current.id" class="main fx-enter" data-tour="editor">
@@ -669,8 +687,9 @@ function clampMaxImages() {
             <button class="primary big" data-tour="copy" title="复制分段提示词，拿去跑图（会标记为「跑过」）" @click="copyPrompt(true)"><Icon name="clipboard" /> 复制提示词</button>
             <div class="btn-group">
               <button title="复制成一行，没有分段标题" @click="copyPrompt(false)">单行</button>
+              <button :disabled="!current.negative.trim()" @click="copyPair">正负向</button>
               <button :title="'AI 修改或批量操作前自动保存，最多 15 个'" @click="showHistory = true; markUsed('history')"><Icon name="history" /> 历史{{ current.history?.length ? ' ' + current.history.length : '' }}</button>
-              <button title="复制一份" @click="dupSet(current.id)"><Icon name="copy" /></button>
+              <button title="创建组副本" aria-label="创建组副本" @click="dupSet(current.id)"><Icon name="copy" /></button>
               <button class="danger" title="删除这一组" @click="delSet(current)"><Icon name="trash" /></button>
             </div>
           </div>
@@ -713,6 +732,7 @@ function clampMaxImages() {
             </div>
             <input v-model.number="bulkWeight" type="number" step="0.1" min="0.1" max="2" style="width: 64px" />
             <button @click="bulkSetWeight">设权重</button>
+            <button :disabled="!tagSel.length" @click="copyText(serializeTags(selectedTags(), false), '选中词条')">复制选中</button>
             <button class="danger" @click="bulkDeleteTags">删除选中</button>
           </div>
 
@@ -724,6 +744,7 @@ function clampMaxImages() {
               <span>【{{ g.section || '无分区' }}】</span>
               <span class="badge">{{ g.tags.length }}</span>
               <span class="sec-btns">
+                <button class="ghost" @click.stop="copyText(serializeTags(g.tags, false), '本段')">复制本段</button>
                 <button class="ghost" title="上移" @click="moveGroup(gi, -1)">↑</button>
                 <button class="ghost" title="下移" @click="moveGroup(gi, 1)">↓</button>
                 <button v-if="tagMode" class="ghost" @click="selectGroup(g)">选本区</button>
@@ -766,7 +787,7 @@ function clampMaxImages() {
         </section>
 
         <section class="section">
-          <div class="section-head"><h4><Icon name="negative" /> 负向提示词</h4></div>
+          <div class="section-head"><h4><Icon name="negative" /> 负向提示词</h4><span class="spacer" /><button :disabled="!current.negative.trim()" @click="copyText(current.negative, '负向提示词')">复制负向</button></div>
           <textarea v-model="current.negative" rows="2" placeholder="nsfw, worst quality, bad anatomy…" @change="touch(current!)" />
         </section>
 
@@ -781,12 +802,13 @@ function clampMaxImages() {
         </section>
       </main>
       <main v-else class="main empty-main">
-        <div class="empty-card">
+        <div class="empty-card" data-tour="empty">
           <img src="/art/empty.webp" alt="" />
           <h3>还没有选中提示词组</h3>
           <p class="muted">在左边选一组，或者让 AI 帮你写一组新的。</p>
           <div class="row" style="justify-content: center">
             <button class="primary big" @click="openGen('theme')"><Icon name="sparkles" /> 一键生成</button>
+            <button class="big" @click="panel = 'reverse'"><Icon name="camera" /> 从图片提取</button>
             <button class="big" @click="newBlank"><Icon name="plus" /> 新建空白组</button>
           </div>
         </div>
@@ -797,7 +819,7 @@ function clampMaxImages() {
         <aside v-show="ui.asideOpen" class="aside" data-tour="aside">
           <Gallery :set="current" @toast="flash" @review="aiRef?.reviewImage($event)"
             @reverse="aiRef?.reverseImage($event)" @import-meta="importMeta" />
-          <AiTools ref="aiRef" :set="current" @toast="flash" @select="selectedId = $event" />
+          <AiTools ref="aiRef" :set="current" @toast="flash" @select="reveal" />
         </aside>
       </template>
     </div>
@@ -916,9 +938,11 @@ function clampMaxImages() {
     <ManualDialog v-if="showManual" @close="showManual = false" />
     <Tutorial v-if="showTour" @close="closeTour" @manual="showManual = true" />
     <TransferDialog v-if="xfer" :mode="xfer" :preselect="xferIds" :current="selectedId"
-      @close="xfer = ''" @toast="flash" @select="selectedId = $event" />
+      @close="xfer = ''" @toast="flash" @select="reveal" />
     <Credits />
-    <ShareDialog v-if="showShare" :current="selectedId" @close="showShare = false" @toast="flash" @select="selectedId = $event" />
+    <ReverseDialog v-if="panel === 'reverse'" @toast="flash" @select="reveal" @close="panel = ''" />
+    <CommunityDialog v-if="panel === 'community'" :current="current" @toast="flash" @select="reveal" @close="panel = ''" />
+    <ShareDialog v-if="showShare" :current="selectedId" @close="showShare = false" @toast="flash" @select="reveal" />
     <GenerateDialog v-if="showGen" :initial-mode="genMode" :initial-raw="genRaw" @close="showGen = false" @apply="applyGenerated" />
   </div>
 </template>

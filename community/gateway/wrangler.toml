@@ -1,0 +1,7 @@
+name = "ctingball-promptstudio"
+compatibility_date = "2025-10-01"
+pages_build_output_dir = "./public"
+
+[[services]]
+binding = "COMMUNITY"
+service = "prompt-studio-community"
