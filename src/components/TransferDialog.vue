@@ -68,14 +68,16 @@ async function load(files: FileList | File[] | null | undefined) {
     errors.value.push(...r.errors)
   } finally { busy.value = false }
 }
-const preview = computed(() => planImport(cands.value, conflict.value))
+const restoreLegacy = ref(false)
+const inputs = computed(() => restoreLegacy.value ? cands.value.map(c => ({ ...c, backup: true })) : cands.value)
+const preview = computed(() => planImport(inputs.value, conflict.value))
 const picked = computed(() => preview.value.filter((c) => c.pick))
 const conflicts = computed(() => picked.value.filter((c) => c.conflict).length)
 const candSrc = (c: Candidate) => { const id = c.set.shots?.[0]?.id; return id ? c.images[id] : '' }
 async function doImport() {
   busy.value = true
   try {
-    const r = await applyImport(cands.value, dict.value, conflict.value)
+    const r = await applyImport(inputs.value, dict.value, conflict.value)
     emit('toast', `已导入 ${r.added.length} 组` + (r.merged ? `；已向 ${r.merged} 组补充 ${r.shotsAdded} 张新返图` : '') + (r.skipped ? `；跳过 ${r.skipped} 组` : ''))
     if (r.added[0]) emit('select', r.added[0].id)
     emit('close')
@@ -160,7 +162,7 @@ async function doImport() {
             <span class="spacer" />
             <button class="ghost sm" @click="cands.forEach((c) => (c.pick = true))">全选</button>
             <button class="ghost sm" @click="cands.forEach((c) => (c.pick = false))">全不选</button>
-            <button class="ghost sm" @click="cands = []; errors = []; dict = {}; conflict = 'copy'">清空</button>
+            <button class="ghost sm" @click="cands = []; errors = []; dict = {}; conflict = 'copy'; restoreLegacy = false">清空</button>
           </div>
           <div class="xfer-list">
             <label v-for="(c, i) in preview" :key="i" :class="['xfer-item', { picked: c.pick }]"
@@ -183,12 +185,14 @@ async function doImport() {
           </div>
           <div class="row" style="margin-top: 10px; gap: 14px; flex-wrap: wrap">
             <span>同 ID（{{ conflicts }}）：</span>
-            <label class="row" style="gap: 4px"><input v-model="conflict" type="radio" value="copy" style="width: auto" />另存副本（重复则合并返图）</label>
+            <label class="row" style="gap: 4px"><input v-model="conflict" type="radio" value="copy" style="width: auto" />另存副本</label>
             <label class="row" style="gap: 4px"><input v-model="conflict" type="radio" value="overwrite" style="width: auto" />覆盖</label>
             <label class="row" style="gap: 4px"><input v-model="conflict" type="radio" value="skip" style="width: auto" />跳过</label>
             <span class="spacer" />
             <button class="primary" :disabled="!picked.length || busy" @click="doImport">导入 {{ picked.length }} 组</button>
           </div>
+          <div v-if="cands.some(c => c.backup)" class="muted">已识别完整备份，备份中的同提示词组将独立保留。</div>
+          <label v-if="cands.some(c => !c.backup)" class="row"><input v-model="restoreLegacy" type="checkbox" style="width: auto" />按旧版备份恢复（保留同提示词组，否则只合并新返图）</label>
           <div v-if="conflict === 'overwrite' && conflicts" style="color: var(--danger)">覆盖会替换同 ID 组的全部内容，包括历史和返图。备份中未包含的返图将被移除。</div>
         </template>
       </template>

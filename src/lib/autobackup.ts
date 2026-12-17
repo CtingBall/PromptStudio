@@ -13,7 +13,7 @@ export const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__
 
 // Download a complete backup (every set + its images). Returns the set count.
 export async function backupAll(): Promise<number> {
-  await exportSets(doc.sets, 'all', false)
+  await exportSets(doc.sets, 'all', false, true)
   return doc.sets.length
 }
 
@@ -36,8 +36,8 @@ export async function autoBackupOnUpdate(): Promise<string> {
       await backupAll()
       msg = `检测到版本更新（${seen} → ${APP_VERSION}），已自动下载一份完整备份。`
     }
-  } catch {
-    msg = '自动备份失败，建议在设置里手动「备份全部数据」。'
+  } catch (e) {
+    return `自动备份失败：${e instanceof Error ? e.message : String(e)}。请在设置里手动「备份全部数据」。`
   }
   try { localStorage.setItem(KEY, APP_VERSION) } catch {}
   return msg

@@ -18,8 +18,11 @@ function db(): Promise<IDBDatabase> {
 async function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest): Promise<T> {
   const d = await db()
   return new Promise((ok, bad) => {
-    const req = fn(d.transaction(STORE, mode).objectStore(STORE))
-    req.onsuccess = () => ok(req.result as T)
+    const transaction = d.transaction(STORE, mode)
+    const req = fn(transaction.objectStore(STORE))
+    // A successful request can still be rolled back at commit (e.g. quota).
+    transaction.oncomplete = () => ok(req.result as T)
+    transaction.onabort = () => bad(transaction.error || new Error('图片存储事务已取消'))
     req.onerror = () => bad(req.error)
   })
 }

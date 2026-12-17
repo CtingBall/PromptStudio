@@ -1,18 +1,37 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { doc } from '../lib/store'
 import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/types'
 import { anonymousName, makePreview, positive, publicPost, sendPost, type Post } from '../lib/community'
 import { pinnedName } from '../lib/community'
 import PinAuthor from './PinAuthor.vue'
-import { maxBytes, maxWithPreview, previewBytes } from '../../community/protocol'
-import { getImage, imgSrc } from '../lib/imagedb'
+import { draftFields, maxBytes, maxWithPreview, previewBytes } from '../../community/protocol'
+import { getImage, imageCache } from '../lib/imagedb'
 
 const props = defineProps<{ current?: PromptSet; endpoint: string }>()
 const emit = defineEmits<{ busy: [value: boolean]; published: [number: number, category: Category]; dirty: [value: boolean] }>()
 const picker = ref<HTMLInputElement>()
-const nickname = ref('')
+const initialName = pinnedName(props.endpoint) || anonymousName()
+const nickname = ref(initialName)
+const selectedId = ref(props.current?.tags.length ? props.current.id : undefined)
+const selected = computed(() => doc.sets.find(s => s.id === selectedId.value))
+const query = ref('')
+const filter = ref<Category | ''>('')
+const page = ref(0)
+const pageSize = 12
+const matches = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  return doc.sets.filter(s => (!filter.value || (s.category || 'SAFE') === filter.value) &&
+    (!q || [s.name, s.folder, ...s.labels || []].some(v => v?.toLowerCase().includes(q)) ||
+      s.tags.some(t => t.en.toLowerCase().includes(q) || t.zh?.toLowerCase().includes(q))))
+})
+const pages = computed(() => Math.ceil(matches.value.length / pageSize))
+const visible = computed(() => matches.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
+watch([query, filter], () => page.value = 0)
+watch(pages, n => page.value = Math.max(0, Math.min(page.value, n - 1)))
 const title = ref('')
 const level = ref<Category>('SAFE')
+const minimum = computed(() => CATEGORIES.indexOf(selected.value?.category || 'SAFE'))
 type Source = File | string
 const images = ref<{ url: string; source: Source }[]>([])
 const fields = [
@@ -28,53 +47,71 @@ const params = ref<Partial<Record<keyof NonNullable<Post['params']>, string>>>({
 const filled = computed(() => fields.filter(f => params.value[f.key]?.trim()))
 const confirmed = ref(false)
 const error = ref('')
+const mediaWarning = ref('')
 const action = ref<'image' | 'post' | ''>('')
 const published = ref<number>()
 const locked = computed(() => !!action.value || !!published.value)
 const bytes = (post: Post) => new TextEncoder().encode(JSON.stringify(post)).length
 const text = computed(() => {
   try {
+    if (minimum.value < 0 || CATEGORIES.indexOf(level.value) < minimum.value) throw Error('发布分级不能低于本地分级，请检查分级')
     const values = Object.fromEntries(filled.value.map(({ key, label }) => {
       const value = params.value[key]!.trim()
       if (key === 'model' || key === 'sampler' || key === 'seed') return [key, value]
       if (!/^\d+(?:\.\d+)?$/.test(value)) throw Error(`请检查${label}的数字格式`)
       return [key, Number(value)]
     }))
-    return { post: publicPost({ nickname: nickname.value, name: title.value, category: level.value,
-      tags: props.current?.tags, negative: props.current?.negative, params: filled.value.length ? values : undefined }) }
+    return { post: draftFields({ nickname: nickname.value, name: title.value, category: level.value,
+      tags: selected.value?.tags, negative: selected.value?.negative, params: filled.value.length ? values : undefined }) }
   } catch (e) { return { error: (e as Error).message } }
 })
 const preview = computed(() => {
-  if (!text.value.post || !images.value.length) return text.value
+  if (!text.value.post) return text.value
   const [preview, ...extras] = images.value.map(image => image.url)
   try { return { post: publicPost({ ...text.value.post, preview, extras: extras.length ? extras : undefined }) } }
   catch (e) { return { error: (e as Error).message } }
 })
 
-let initialName = ''
-watch(() => props.current?.id, () => {
-  nickname.value = initialName = pinnedName(props.endpoint) || anonymousName()
-  title.value = props.current?.name || ''
-  level.value = props.current?.category || 'SAFE'
-  published.value = undefined
+const mediaEdited = ref(false)
+const edited = computed(() => !!selected.value && (confirmed.value || mediaEdited.value || !!filled.value.length ||
+  title.value !== selected.value.name || level.value !== (selected.value.category || 'SAFE')))
+function selectGroup(group: PromptSet) {
+  if (action.value === 'post' || published.value || !group.tags.length || selectedId.value === group.id) return
+  if (edited.value && !window.confirm('切换将清除本次标题、分级、参数和配图调整，继续吗？')) return
+  selectedId.value = group.id
+}
+let generation = 0
+onBeforeUnmount(() => { generation++ })
+watch(action, value => emit('busy', !!value), { flush: 'sync' })
+watch(selected, group => {
+  generation++
+  if (action.value === 'image') action.value = ''
   images.value = []
+  mediaEdited.value = false
+  mediaWarning.value = ''
+  title.value = group?.name || ''
+  level.value = group?.category || 'SAFE'
   params.value = {}
   error.value = ''
   confirmed.value = false
-}, { immediate: true })
+  const defaults = group?.shots?.slice(0, 4).map(s => s.id)
+  if (defaults?.length) choose(defaults, true)
+}, { immediate: true, flush: 'sync' })
 watch([preview, images, () => props.endpoint], () => {
   confirmed.value = false
   error.value = ''
 }, { flush: 'sync' })
-watch(action, value => emit('busy', !!value), { flush: 'sync' })
-watch(() => !!props.current && !published.value && (confirmed.value || !!images.value.length || !!filled.value.length ||
-  nickname.value !== initialName || title.value !== props.current.name || level.value !== (props.current.category || 'SAFE')),
+watch(() => !published.value && (edited.value || nickname.value !== initialName),
   value => emit('dirty', value), { flush: 'sync' })
 
 // Do not resolve links from imported libraries as remote thumbnails.
-function thumbnail(id: string) {
-  const src = imgSrc(id)
-  return /^data:image\/(png|jpeg|webp);base64,/i.test(src) ? src : undefined
+const covers = computed(() => [...visible.value.map(s => s.shots?.[0]?.id), ...selected.value?.shots?.map(s => s.id) || []])
+watch(covers, ids => {
+  for (const id of new Set(ids)) if (id && !imageCache[id]) getImage(id).catch(() => undefined)
+}, { immediate: true })
+function thumbnail(id?: string) {
+  const src = id && imageCache[id]
+  return src && /^data:image\/(png|jpeg|webp);base64,/i.test(src) ? src : undefined
 }
 function readLocal(file: File) {
   if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 24 * 1024 * 1024) {
@@ -100,13 +137,22 @@ function toggle(id: string) {
   else choose([id])
 }
 function move(index: number, delta: number) {
+  mediaEdited.value = true
   const next = images.value.slice()
   next.splice(index + delta, 0, ...next.splice(index, 1))
   images.value = next
 }
 function remove(index: number) {
+  mediaEdited.value = true
   images.value = images.value.filter((_, i) => i !== index)
   if (images.value.length) choose([])
+}
+function clearMedia() {
+  generation++
+  action.value = ''
+  mediaWarning.value = ''
+  mediaEdited.value = true
+  images.value = []
 }
 // Reserve space for JSON keys and data URL prefixes, then account for base64 expansion.
 function budget(count: number) {
@@ -114,34 +160,44 @@ function budget(count: number) {
   return Math.min(previewBytes, Math.floor((maxWithPreview - size - 200) / count / 4) * 3)
 }
 watch(text, ({ post }) => {
-  if (post && images.value.length && !preview.value.post) choose([])
+  if (post && images.value.length && !preview.value.post && bytes(post) <= maxWithPreview &&
+      (post.params || images.value.length > 1 || bytes(post) <= maxBytes)) choose([])
 })
-async function choose(added: Source[]) {
+async function choose(added: Source[], automatic = false) {
   if (locked.value) return
-  const owner = props.current?.id
+  const owner = generation
   confirmed.value = false
   error.value = ''
   const sources = [...images.value.map(i => i.source), ...added]
-  if (sources.length > 4) { error.value = `最多附 4 张返图，还可选择 ${4 - images.value.length} 张。`; return }
+  if (sources.length > 4) { mediaWarning.value = `最多附 4 张返图，还可选择 ${4 - images.value.length} 张。`; return }
   action.value = 'image'
   try {
     const next = []
+    const skipped: number[] = []
     const limit = budget(sources.length)
-    for (const source of sources) {
-      const data = typeof source === 'string' ? await getImage(source) : await readLocal(source)
-      if (!data) throw Error('原返图已不可用，请重新选择')
-      const url = await makePreview(data, limit)
-      if (owner !== props.current?.id) return
-      next.push({ source, url })
+    for (const [i, source] of sources.entries()) {
+      try {
+        const data = typeof source === 'string' ? await getImage(source) : await readLocal(source)
+        if (owner !== generation) return
+        if (!data) throw Error('原返图已不可用，请重新选择')
+        const url = await makePreview(data, limit)
+        next.push({ source, url })
+      } catch (e) {
+        if (!automatic) throw e
+        skipped.push(i + 1)
+      }
+      if (owner !== generation) return
     }
     images.value = next
+    if (!automatic && added.length) mediaEdited.value = true
+    if (added.length) mediaWarning.value = skipped.length ? `第 ${skipped.join('、')} 张返图无法读取或压缩，已跳过。请核对预览或手动补图。` : ''
   } catch (e) {
-    if (owner === props.current?.id) error.value = `${(e as Error).message}。当前附图 ${images.value.length} 张。`
-  } finally { action.value = '' }
+    if (owner === generation) mediaWarning.value = `${(e as Error).message}。当前附图 ${images.value.length} 张。`
+  } finally { if (owner === generation) action.value = '' }
 }
 async function publish() {
   const post = preview.value.post
-  if (!confirmed.value || !props.current || !post || !props.endpoint || locked.value) return
+  if (!confirmed.value || !selected.value || !post || !props.endpoint || locked.value) return
   action.value = 'post'
   error.value = ''
   try {
@@ -154,8 +210,37 @@ async function publish() {
 
 <template>
   <div class="publisher">
-    <p v-if="!current" class="empty">请先在本地选择一组提示词，再来分享。</p>
-    <div v-else class="layout">
+    <section class="library" aria-label="选择本地提示词组">
+      <div class="line"><h3>选择提示词组</h3><small>{{ matches.length }} / {{ doc.sets.length }} 组</small></div>
+      <div class="line">
+        <input v-model="query" type="search" aria-label="搜索本地提示词组" placeholder="搜索组名、目录、标签或提示词" />
+        <select v-model="filter" aria-label="筛选本地分级">
+          <option value="">全部分级</option>
+          <option v-for="c in CATEGORIES" :key="c" :value="c">{{ RATING_LABEL[c] }}</option>
+        </select>
+      </div>
+      <div v-if="visible.length" class="groups">
+        <button v-for="s in visible" :key="s.id" class="group" :aria-pressed="selectedId === s.id"
+          :disabled="!s.tags.length || action === 'post' || !!published" :title="[s.folder, s.name].filter(Boolean).join(' / ')" @click="selectGroup(s)">
+          <img v-if="thumbnail(s.shots?.[0]?.id)" :src="thumbnail(s.shots?.[0]?.id)" loading="lazy" alt="" />
+          <span v-else class="placeholder" aria-hidden="true">{{ s.shots?.length ? '图' : 'Aa' }}</span>
+          <span class="description">
+            <strong>{{ selectedId === s.id ? '✓ ' : '' }}{{ s.name || '未命名组' }}</strong>
+            <small>{{ RATING_LABEL[s.category || 'SAFE'] }} · {{ s.tags.length ? `${s.tags.length} 词` : '空组不可发布' }} · {{ s.shots?.length ? `${s.shots.length} 图` : '纯文字' }}</small>
+            <small v-if="s.folder">{{ s.folder }}</small>
+          </span>
+        </button>
+      </div>
+      <p v-else class="empty">{{ doc.sets.length ? '没有匹配的组，请更换关键词或分级。' : '本地还没有提示词组，请先创建或导入。' }}</p>
+      <div v-if="pages > 1" class="line">
+        <button class="sm" :disabled="!page" @click="page--">上一页</button>
+        <small>{{ page + 1 }} / {{ pages }}</small>
+        <button class="sm" :disabled="page + 1 >= pages" @click="page++">下一页</button>
+      </div>
+      <p v-if="selected" class="chosen">已选：<strong>{{ selected.name || '未命名组' }}</strong> <small>{{ selected.folder }}</small></p>
+      <small v-else-if="visible.length">选择一个有提示词的组。默认附上前 4 张返图，没有返图时仅发布文字。</small>
+    </section>
+    <div v-if="selected" class="layout">
       <section class="editor">
         <div class="line"><h3>发布设置</h3><small>不修改本地提示词组</small></div>
         <label>
@@ -171,9 +256,9 @@ async function publish() {
           <PinAuthor :endpoint="endpoint" :name="nickname" :locked="locked" />
         </div>
         <div>
-          <div class="caption">内容分级</div>
+          <div class="caption">内容分级 <small>不能低于本地分级，请同时考虑返图。</small></div>
           <div class="ratings" role="group" aria-label="发布分级">
-            <button v-for="c in CATEGORIES" :key="c" :disabled="locked" :aria-pressed="level === c" @click="level = c">
+            <button v-for="(c,i) in CATEGORIES" :key="c" :disabled="locked || i < minimum" :aria-pressed="level === c" @click="level = c">
               {{ RATING_LABEL[c] }} <small>{{ c }}</small>
             </button>
           </div>
@@ -181,13 +266,16 @@ async function publish() {
         <div class="media">
           <div class="line">
             <strong>返图 <small>选填 · {{ images.length }} / 4 · 首张为封面</small></strong>
-            <button v-if="images.length" class="ghost sm danger" :disabled="locked" @click="images = []">全部移除</button>
+            <button v-if="action === 'image'" class="ghost sm" @click="clearMedia">取消并仅发文字</button>
+            <button v-else-if="images.length" class="ghost sm danger" :disabled="locked" @click="clearMedia">全部移除</button>
           </div>
-          <div v-if="current.shots?.length" class="strip" aria-label="当前组返图">
-            <button v-for="(shot,i) in current.shots" :key="shot.id" :disabled="locked || (images.length === 4 && shotIndex(shot.id) < 0)" :aria-pressed="shotIndex(shot.id) >= 0"
+          <small v-if="selected.shots?.length">默认选取前 4 张，点击缩略图可取消或补选，在预览中调整顺序。</small>
+          <div v-if="selected.shots?.length" class="strip" aria-label="当前组返图">
+            <button v-for="(shot,i) in selected.shots" :key="shot.id" :disabled="locked || (images.length === 4 && shotIndex(shot.id) < 0)" :aria-pressed="shotIndex(shot.id) >= 0"
               :aria-label="`选择当前组返图 ${i + 1}`" @click="toggle(shot.id)">
               <img v-if="thumbnail(shot.id)" :src="thumbnail(shot.id)" loading="lazy" alt="" />
               <small v-else>#{{ i + 1 }}</small>
+              <b v-if="shotIndex(shot.id) >= 0">{{ shotIndex(shot.id) + 1 }}</b>
             </button>
           </div>
           <input ref="picker" type="file" multiple hidden accept="image/png,image/jpeg,image/webp" :disabled="locked" @change="fromFile" />
@@ -195,7 +283,7 @@ async function publish() {
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m3 16 5-5 5 5 3-3 5 5"/><circle cx="15.5" cy="8.5" r="1"/></svg>
             从本地选择图片（可多选）
           </button>
-          <small role="status">{{ action === 'image' ? '正在本地压缩返图…' : images.length ? '已移除原图元数据。多图会分摊容量，请检查压缩效果和画面隐私。' : '默认不附图。支持 PNG、JPEG、WebP，单张最大 24 MB。' }}</small>
+          <small role="status">{{ action === 'image' ? '正在本地压缩返图…' : images.length ? '已移除原图元数据。多图会分摊容量，请检查压缩效果和画面隐私。' : '当前仅发布文字。可附 PNG、JPEG、WebP，单张最大 24 MB。' }}</small>
         </div>
         <details class="settings">
           <summary>生成参数 · 选填{{ filled.length ? `（已填 ${filled.length} 项）` : '' }}</summary>
@@ -241,6 +329,7 @@ async function publish() {
       </section>
 
       <footer>
+        <div v-if="mediaWarning" class="line"><span role="alert">{{ mediaWarning }}</span><button class="sm" @click="mediaWarning = ''">知道了</button></div>
         <p v-if="error" role="alert">{{ error }}</p>
         <p v-if="published" role="status">已发布 #{{ published }}</p>
         <template v-else>
@@ -262,6 +351,16 @@ async function publish() {
 
 <style scoped>
 .publisher { container-type: inline-size; width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.library { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-bottom: 18px; }
+.library input, .library select { background: var(--bg); padding: .57em .72em; border-radius: 9px; }
+.library input { flex: 1; min-width: 0; }
+.groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr)); gap: 8px; max-height: 174px; overflow-y: auto; }
+.groups .group { display: flex; align-items: center; justify-content: flex-start; gap: 10px; padding: 7px; min-width: 0; text-align: left; }
+.group img, .placeholder { flex: none; width: 56px; height: 56px; border-radius: 7px; object-fit: cover; }
+.placeholder { display: grid; place-items: center; background: var(--bg); color: var(--muted); font: 1.45em Georgia, serif; }
+.description { display: grid; min-width: 0; }
+.description > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.chosen { padding: 8px 12px; background: var(--accent-soft); color: var(--accent); border-radius: 9px; }
 .layout { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 18px 24px; }
 .editor, .proof, .media, footer { display: flex; flex-direction: column; min-width: 0; gap: 14px; }
 .editor { padding: 6px 0; }
@@ -271,7 +370,7 @@ h2 { font-size: 1.45em; line-height: 1.35; margin-bottom: 5px; }
 small, summary { font-size: .87em; font-weight: 400; color: var(--muted); line-height: 1.55; }
 .line, .consent, .consent label, .pick { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .caption, label .line { margin-bottom: 6px; }
-input:not([type]), input[type=text] { width: 100%; flex: 1; padding: .57em .72em; background: var(--bg); border-radius: 9px; }
+input:not([type]), input[type=text] { width: 100%; min-width: 0; flex: 1; padding: .57em .72em; background: var(--bg); border-radius: 9px; }
 button { border-radius: 9px; padding: .54em .85em; }
 .ratings { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 6px; }
 .ratings button { white-space: normal; padding-inline: 3px; }
@@ -279,9 +378,10 @@ button { border-radius: 9px; padding: .54em .85em; }
 [aria-pressed=true] small { color: inherit; }
 .media { border-top: 1px solid var(--border); padding-top: 14px; gap: 8px; }
 .strip { display: flex; gap: 7px; overflow-x: auto; padding: 2px 0; }
-.strip button { width: 60px; height: 60px; flex: none; padding: 2px; border-width: 2px; }
+.strip button { position: relative; width: 60px; height: 60px; flex: none; padding: 2px; border-width: 2px; }
+.strip b { position: absolute; bottom: 2px; right: 2px; padding: 1px 5px; background: var(--panel); border-radius: 5px; }
 .strip img { display: block; width: 100%; height: 100%; border-radius: 5px; object-fit: cover; }
-.pick { justify-content: center; background: transparent; border: 1px dashed var(--border2); padding: .9em; }
+.pick { justify-content: center; background: transparent; border: 1px dashed var(--border2); padding: .9em; white-space: normal; }
 .pick:hover { color: var(--accent); background: var(--accent-soft); }
 svg { width: 1.25em; fill: none; stroke: currentColor; stroke-width: 1.65; }
 .proof { border: 1px solid var(--border); border-radius: 16px; padding: 18px; background: radial-gradient(ellipse at top right, var(--accent-soft), transparent 60%), var(--panel2); }

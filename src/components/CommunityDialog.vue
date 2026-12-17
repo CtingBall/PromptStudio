@@ -8,7 +8,7 @@ import { folio } from '../lib/folio'
 import CommunityPublish from './CommunityPublish.vue'
 import PublishBundle from './PublishBundle.vue'
 import ModerationPanel from './ModerationPanel.vue'
-import { members, parameters } from '../lib/discover'
+import { members, parameters, workCover, wordCount, ShelfConflict } from '../lib/discover'
 const moderation = ref<number>()
 const publishingBundle = ref(false)
 function switchForm() {
@@ -73,6 +73,7 @@ function edit(mode: typeof editing.value) {
   hint.value = ''
   editor.value?.showModal()
 }
+let lastShelf: string | null = null
 async function restore() {
   const key = shelfKey.value
   shelfReady.value = false
@@ -82,6 +83,7 @@ async function restore() {
     const raw = await shelfStore(key)
     if (key !== shelfKey.value) return
     const data = unpack(raw, folio)
+    lastShelf = raw
     shelf.value = data.items
     albums.value = data.albums
     shelfReady.value = true
@@ -93,14 +95,26 @@ async function commit(items: Work[], groups: Album[], message: string) {
   const key = shelfKey.value
   shelfReady.value = false
   try {
-    await shelfStore(key, pack(items,groups))
+    const next = pack(items,groups)
+    await shelfStore(key, next, lastShelf)
     if (key !== shelfKey.value) return false
+    lastShelf = next
     shelf.value = items
     albums.value = groups
+    shelfReady.value = true
     notify(message)
     return true
-  } catch { hint.value = '保存失败，请检查本机存储空间'; notify(hint.value); return false }
-  finally { if (key === shelfKey.value) shelfReady.value = true }
+  } catch (e) {
+    if (key !== shelfKey.value) return false
+    if (e instanceof ShelfConflict) {
+      editor.value?.close()
+      await restore()
+      if (shelfReady.value) notify('其他窗口已更改收藏，已刷新，请重新操作')
+      return false
+    }
+    shelfReady.value = true
+    hint.value = '保存失败，请检查本机存储空间'; notify(hint.value); return false
+  }
 }
 async function toggle(p: Work) {
   const id = workId(p)
@@ -215,7 +229,11 @@ function published(number: number, category: Category) {
 const selected = ref<Work>()
 const frame = ref(0)
 const part = ref(0)
-const pictures = computed(() => selected.value?.preview ? [selected.value.preview,...selected.value.extras ?? []] : [selected.value?.art])
+const pictures = computed(() => {
+  const p = selected.value
+  if (p?.partImages) return [p.partImages[part.value] || undefined]
+  return p?.preview ? [p.preview,...p.extras ?? []] : [p?.art]
+})
 const groups = computed(() => selected.value ? members(selected.value) : [])
 const group = computed(() => groups.value[part.value])
 const specs = computed(() => selected.value ? parameters(selected.value) : [])
@@ -357,11 +375,11 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
             <article v-for="p in works" :key="workId(p)">
               <button class="tile" @click="open(p)">
                 <span class="cover">
-                  <img v-if="p.art || p.preview" :src="p.art || p.preview" :alt="p.name" loading="lazy" />
+                  <img v-if="workCover(p)" :src="workCover(p)" :alt="p.name" loading="lazy" />
                   <span v-else class="typecover" :style="{ '--h': ((p.number || 1)*73+115)%360 }"><i>“</i><span>{{ excerpt(p) }}</span></span>
                   <small>{{ p.bundle ? `公开合集 · ${p.bundle.length+1} 组` : p.art ? p.collection + ' · 插画' : p.extras ? `返图 · ${p.extras.length+1} 张` : p.preview ? '返图' : '纯文字' }}{{ p.params ? ' · 参数' : '' }}</small>
                 </span>
-                <span class="info"><b>{{ p.name }}</b><span>{{ p.number ? `#${p.number} · ${RATING_LABEL[p.category]} · ` : '' }}{{ p.nickname }}　·　{{ members(p).reduce((n,m)=>n+m.tags.length,0) }} 词</span></span>
+                <span class="info"><b>{{ p.name }}</b><span>{{ p.number ? `#${p.number} · ${RATING_LABEL[p.category]} · ` : '' }}{{ p.nickname }}　·　{{ wordCount(p) }} 词</span></span>
               </button>
               <button class="heart" :aria-label="saved.has(workId(p)) ? '取消收藏' : '收藏'" :aria-pressed="saved.has(workId(p))" @click="toggle(p)"><svg viewBox="0 0 24 24"><path d="M12 21 3.5 12C-2 4 8 0 12 6c4-6 14-2 8.5 6Z"/></svg></button>
             </article>
@@ -374,8 +392,8 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
     <div v-if="selected" class="reader" :inert="zoom">
       <div class="mast flexline"><button ref="back" class="plain" @click="close">← 返回{{ tab }}</button><span class="spacer"/><button :disabled="position <= 0" aria-label="上一组" @click="move(-1)">←</button>{{ position + 1 }} / {{ works.length }}<button :disabled="position+1 >= works.length" aria-label="下一组" @click="move(1)">→</button></div>
       <div class="spread">
-        <div v-if="selected.preview || selected.art" class="reel">
-          <button class="plate" aria-label="放大预览" @click="zoom=true"><img :src="pictures[frame]" :alt="selected.name"/><small>{{ selected.preview ? '作者返图 · 压缩预览' : '合集插画 · 非模型实测' }}　⤢</small></button>
+        <div v-if="pictures[frame]" class="reel">
+          <button class="plate" aria-label="放大预览" @click="zoom=true"><img :src="pictures[frame]" :alt="group.name"/><small>{{ selected.art ? '合集插画 · 非模型实测' : selected.bundle && !selected.partImages ? '合集封面' : '作者返图 · 压缩预览' }}　⤢</small></button>
           <div v-if="pictures.length>1" class="film flexline"><button aria-label="上一张" @click="slide(-1)">‹</button><button v-for="(src,i) in pictures" :key="i" :aria-pressed="frame===i" @click="frame=i"><img :src="src" :alt="`第 ${i+1} 张`"/></button><button aria-label="下一张" @click="slide(1)">›</button></div>
         </div>
         <div v-else class="paper" :key="part"><b>{{ group.name }}</b><p>{{ positive(group) }}</p></div>
@@ -383,6 +401,7 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
           <small>{{ selected.collection || '#' + selected.number }}　/　{{ RATING_LABEL[selected.category] }}</small>
           <h2>{{ selected.name }}</h2><span class="muted">{{ selected.nickname }} {{ selected.created ? ' · ' + new Date(selected.created).toLocaleDateString() : '' }}</span>
           <p>{{ selected.intro }}</p>
+          <details v-if="selected.preview && selected.partImages"><summary>查看独立合集封面</summary><img :src="selected.preview" alt="独立合集封面" style="max-width:100%;max-height:44vh" /></details>
           <button v-if="selected.number" class="plain" @click="moderation=selected.number">举报</button>
           <template v-if="specs.length"><strong>生成参数 · 作者填写</strong><dl class="specs"><div v-for="[k,v] in specs" :key="k"><dt>{{ k }}</dt><dd>{{ v }}</dd></div></dl></template>
           <div v-if="selected.bundle" class="parts flexline wrap"><select v-model="part" aria-label="合集目录"><option v-for="(m,i) in groups" :key="i" :value="i">{{ i+1 }} / {{ groups.length }}　{{ m.name }}</option></select><button @click="batch(groups)">整套导入</button></div>

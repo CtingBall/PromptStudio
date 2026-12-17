@@ -93,6 +93,10 @@ async function browse(url: URL, env: Env) {
     if (params.get('preview') !== 'webp') {
       delete post.preview
       delete post.extras
+      delete post.partImages
+    } else if (post.partImages && params.get('partImages') !== '1') {
+      post.preview ??= post.partImages.find(img => img !== null) ?? undefined
+      delete post.partImages
     }
     items.push(post)
   }
@@ -120,7 +124,7 @@ export default {
         return reply(await queue(env, url.searchParams))
       }
       if (writing) return await publish(req, env, withPreview, rich)
-      if (rich) return reply({ rich: true, bundleLimit })
+      if (rich) return reply({ rich: true, bundleLimit, partImages: true })
       return withPreview ? reply({ preview: 'webp' }) : await browse(url, env)
     } catch (e) {
       if (e instanceof ClientError) return fail(e.status, e.message)

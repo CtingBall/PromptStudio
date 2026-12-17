@@ -2,6 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isRichPost, maxWithPreview, previewPrefix, publicPost } from '../community/protocol.ts'
 import { importPost, listPosts, makePreview, sendPost } from '../src/lib/community.ts'
+import { defaults, discover, members, workCover, parameters } from '../src/lib/discover.ts'
+import { prepareParts } from '../src/lib/partImages.ts'
+import { imageCache } from '../src/lib/imagedb.ts'
 
 const origin = 'https://worker.example'
 const preview = previewPrefix + 'UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoCAAIAAUAmJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAA='
@@ -36,6 +39,25 @@ test('reject invalid parameters, orphaned fields, malformed images and invalid n
   }
 })
 
+test('mixed bundles keep text slots and use the first available photo for discovery', () => {
+  const mixed = publicPost({ ...post, firstName:'a', bundle:[group,group], partImages:[null,preview,null] })
+  assert.deepEqual(members(mixed).map(m => m.preview), [undefined,preview,undefined])
+  assert.equal(workCover(mixed),preview)
+  assert.deepEqual(discover([mixed], {...defaults(),format:'text'}),[])
+  assert.deepEqual(publicPost(mixed),mixed)
+  for (const partImages of [[preview], [null,'https://example.org',null], [preview,null,null,null]])
+    assert.throws(() => publicPost({...mixed,partImages}))
+  assert.throws(() => publicPost({...post,partImages:[preview]}))
+})
+
+test('bundle imports do not reapply the plain upload limit; sorting uses all groups', () => {
+  const large = publicPost({ ...post, firstName:'a', bundle:[{...group,tags:Array(7).fill({en:'x'.repeat(7000),weight:1})}] })
+  assert.equal(importPost(members(large)[1]).tags.length,7)
+  const small = publicPost({...post,tags:[...post.tags,...post.tags]})
+  assert.equal(discover([small,large],{...defaults(),order:'long'})[0],large)
+  assert.deepEqual(parameters({...small,params:{height:720}}),[['高度','720']])
+})
+
 test('rich post size counts UTF-8 JSON bytes including every group and preview', () => {
   const payload = { ...rich, tags: Array(8).fill({ en: '月'.repeat(2500), weight: 1 }), negative: '' }
   const room = maxWithPreview - Buffer.byteLength(JSON.stringify(publicPost(payload)))
@@ -57,9 +79,16 @@ test('preview compression enforces the binary budget before base64 encoding', as
   })
   try {
     assert.equal(await makePreview(preview, bytes.length), preview)
+    imageCache.sample = preview
+    imageCache.broken = 'bad'
+    const mixed = publicPost({ ...post, firstName:'a', bundle:[group,group] })
+    assert.deepEqual(await prepareParts(['broken',null,'sample'], mixed), [null,null,preview])
+    assert.deepEqual(await prepareParts(['sample',null,null], mixed, undefined, () => true), [null,null,null])
     await assert.rejects(makePreview(preview, bytes.length - 1), /压缩/)
     await assert.rejects(makePreview(preview, NaN), /空间不足/)
   } finally {
+    delete imageCache.sample
+    delete imageCache.broken
     for (const [key, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor)
       else Reflect.deleteProperty(globalThis, key)

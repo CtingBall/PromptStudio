@@ -42,15 +42,25 @@ test('explicit same-ID skip and overwrite precede prompt matching and update the
   assert.equal(doc.sets.length, 2)
 })
 
+const deleted: string[] = []
+let abortWrite = false
+function fakeDb() {
+  const transaction = () => {
+    const tx: any = { objectStore: () => ({
+      put: () => ({}), get: () => ({}), delete: (id: string) => { deleted.push(id); return {} },
+    }) }
+    queueMicrotask(() => abortWrite ? tx.onabort() : tx.oncomplete())
+    return tx
+  }
+  const req: any = { result: { transaction } }
+  queueMicrotask(() => req.onsuccess())
+  return req
+}
+
 test('equivalent prompts still merge only distinct new pictures with fresh ids', async () => {
   const { imageCache } = await import('../src/lib/imagedb.ts')
-  const request = (result?: unknown) => {
-    const r: any = { result }
-    queueMicrotask(() => r.onsuccess())
-    return r
-  }
   const prev = g.indexedDB
-  g.indexedDB = { open: () => request({ transaction: () => ({ objectStore: () => ({ put: () => request() }) }) }) }
+  g.indexedDB = { open: fakeDb }
   try {
     const s = newSet('original', 'tree, rose')
     s.shots = [{ id: 'original', at: 0 }]
@@ -68,6 +78,57 @@ test('equivalent prompts still merge only distinct new pictures with fresh ids',
     assert.equal(imageCache[id], data)
     delete imageCache[id]
   } finally { delete imageCache.original; g.indexedDB = prev }
+})
+
+test('overwrite preserves the previous set and image on abort or quota error, then collects after success', async () => {
+  const prev = g.indexedDB, write = g.localStorage.setItem
+  g.indexedDB = { open: fakeDb }
+  const s = newSet('old', 'tree')
+  s.shots = [{ id: 'old-image', at: 1 }]
+  doc.sets = [s]
+  const c = candidate({ ...s, name: 'new', shots: [{ id: 'incoming', at: 2 }] }, { incoming: 'data:image/png;base64,AAAA' })
+  try {
+    abortWrite = true
+    await assert.rejects(applyImport([c], {}, 'overwrite'), /事务已取消/)
+    abortWrite = false
+    g.localStorage.setItem = () => { throw new Error('quota') }
+    await assert.rejects(applyImport([c], {}, 'overwrite'), /quota/)
+    assert.equal(doc.sets[0].name, 'old')
+    assert.ok(!deleted.includes('old-image'))
+    let saved = ''
+    g.localStorage.setItem = (_: string, value: string) => { saved = value }
+    await applyImport([c], {}, 'overwrite')
+    assert.equal(JSON.parse(saved).sets[0].name, 'new')
+    assert.ok(deleted.includes('old-image'))
+  } finally { g.indexedDB = prev; g.localStorage.setItem = write; abortWrite = false }
+})
+
+test('full backups retain independent duplicates and missing pictures prevent download and version stamp', async () => {
+  const prev = g.indexedDB, loc = g.location, dom = g.document, create = URL.createObjectURL
+  const read = g.localStorage.getItem, write = g.localStorage.setItem
+  g.indexedDB = { open: fakeDb }
+  g.location = { protocol: 'https:' }
+  let blob!: Blob, downloads = 0, stamped = false
+  URL.createObjectURL = (b: Blob) => { blob = b; return 'blob:test' }
+  g.document = { createElement: () => ({ click: () => downloads++ }) }
+  try {
+    const { backupAll, autoBackupOnUpdate } = await import('../src/lib/autobackup.ts')
+    doc.sets = [newSet('one', 'tree'), newSet('two', 'tree')]
+    await backupAll()
+    const { list } = await readFiles([new File([blob], 'backup.json')])
+    doc.sets = []
+    assert.equal((await applyImport(list, {}, 'copy')).added.length, 2)
+    assert.deepEqual(doc.sets.map(s => s.name).sort(), ['one', 'two'])
+    doc.sets[0].shots = [{ id: 'missing', at: 0 }]
+    g.localStorage.getItem = () => 'old'
+    g.localStorage.setItem = () => { stamped = true }
+    assert.match(await autoBackupOnUpdate(), /missing/)
+    assert.equal(downloads, 1)
+    assert.equal(stamped, false)
+  } finally {
+    g.indexedDB = prev; g.document = dom; g.location = loc; URL.createObjectURL = create
+    g.localStorage.getItem = read; g.localStorage.setItem = write
+  }
 })
 
 test('box-only history and rollback restore the layout, including a previously empty canvas', () => {

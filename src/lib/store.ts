@@ -110,12 +110,27 @@ export function removeSet(id: string): void {
   removeSets([id])
 }
 
+function reclaimImages(gone: PromptSet[]): void {
+  const used = new Set(doc.sets.flatMap((s) => (s.shots || []).map((x) => x.id)))
+  for (const s of gone) for (const x of s.shots || []) if (!used.has(x.id)) deleteImage(x.id).catch(() => {})
+}
+
+// Commit the replacement before publishing it or freeing any old image.
+export function replaceImportedSet(set: PromptSet): void {
+  const sets = doc.sets.slice()
+  const pos = sets.findIndex((s) => s.id === set.id)
+  if (pos < 0) throw new Error('待覆盖的组已不存在，请重新导入')
+  const gone = sets.splice(pos, 1, set)
+  localStorage.setItem(LS_KEY, JSON.stringify({ ...doc, sets }))
+  doc.sets = sets
+  reclaimImages(gone)
+}
+
 // Delete sets and any result images no remaining set still references.
 export function removeSets(ids: string[]): void {
   const gone = doc.sets.filter((s) => ids.includes(s.id))
   doc.sets = doc.sets.filter((s) => !ids.includes(s.id))
-  const used = new Set(doc.sets.flatMap((s) => (s.shots || []).map((x) => x.id)))
-  for (const s of gone) for (const x of s.shots || []) if (!used.has(x.id)) deleteImage(x.id).catch(() => {})
+  reclaimImages(gone)
 }
 
 // every folder path incl. parents of nested ones ("a/b" → "a", "a/b")

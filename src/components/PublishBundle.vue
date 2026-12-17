@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { doc } from '../lib/store'
+import { getImage, imageCache } from '../lib/imagedb'
+import { prepareParts } from '../lib/partImages'
 import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/types'
 import { anonymousName, makePreview, positive, publicPost, sendPost } from '../lib/community'
 import { pinnedName } from '../lib/community'
@@ -18,15 +20,19 @@ const filter = ref<Category | ''>('')
 const limit = ref(60)
 const picker = ref<HTMLInputElement>()
 const cover = ref<string>()
+const coverWarning = ref('')
+let coverSource = ''
 const confirmed = ref(false)
 const error = ref('')
 const action = ref<'' | 'image' | 'post'>('')
 const published = ref<number>()
-const locked = computed(() => !!action.value || !!published.value)
+const locked = computed(() => action.value === 'post' || !!published.value)
+const coverLocked = computed(() => locked.value || action.value === 'image')
 
 const library = computed(() => new Map(doc.sets.map(s => [s.id, s])))
 const initial = props.current?.tags.length && library.value.has(props.current.id) ? props.current : undefined
-const selection = ref(initial ? [{ id: initial.id, name: initial.name }] : [])
+function entry(s: PromptSet) { return { id: s.id, name: s.name, include: !!s.shots?.[0]?.id } }
+const selection = ref(initial ? [entry(initial)] : [])
 const selected = computed(() => new Set(selection.value.map(item => item.id)))
 const matches = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -35,10 +41,19 @@ const matches = computed(() => {
       s.tags.some(t => t.en.toLowerCase().includes(q) || t.zh?.toLowerCase().includes(q))))
 })
 watch([query, filter], () => limit.value = 60)
+const visible = computed(() => matches.value.slice(0, limit.value))
+const shots = computed(() => selection.value.map(item => library.value.get(item.id)?.shots?.[0]?.id))
+watch(() => [...visible.value.map(s => s.shots?.[0]?.id), ...shots.value], ids => {
+  for (const id of new Set(ids)) if (id && !imageCache[id]) getImage(id).catch(() => undefined)
+}, { immediate: true })
+function thumbnail(id?: string) {
+  const src = id && imageCache[id]
+  return src && /^data:image\/(png|jpeg|webp);base64,/i.test(src) ? src : undefined
+}
 function toggle(s: PromptSet) {
   if (locked.value) return
   if (selected.value.has(s.id)) selection.value = selection.value.filter(item => item.id !== s.id)
-  else if (selection.value.length < bundleLimit && s.tags.length) selection.value.push({ id: s.id, name: s.name })
+  else if (selection.value.length < bundleLimit && s.tags.length) selection.value.push(entry(s))
 }
 function move(i: number, delta: number) {
   const next = selection.value.slice()
@@ -64,10 +79,45 @@ const text = computed(() => {
     return { post, bytes: new TextEncoder().encode(JSON.stringify(post)).length }
   } catch (e) { return { error: (e as Error).message } }
 })
+const imageIds = computed(() => selection.value.map((item, i) => item.include ? shots.value[i] || null : null))
+const partImages = ref<(string | null)[]>([])
+const included = computed(() => partImages.value.filter(Boolean).length)
+const preparing = ref(false)
+const imageError = ref('')
+function coverBudget(size: number) {
+  return Math.min(previewBytes, Math.floor((maxWithPreview - size - 50) / 4) * 3)
+}
+// Invalidate the previous order immediately, but batch rapid edits before decoding local images.
+watch([text, imageIds, cover], ([{ post, bytes }, ids, independent], _, cleanup) => {
+  partImages.value = []
+  imageError.value = ''
+  const resize = !!independent && !!bytes && bytes + independent.length + 13 > maxWithPreview
+  preparing.value = !!post && (resize || ids.some(Boolean))
+  if (!post || !preparing.value) return
+  let stale = false
+  const timer = setTimeout(async () => {
+    try {
+      if (resize) {
+        const next = await makePreview(coverSource, coverBudget(bytes!))
+        if (!stale) cover.value = next // Restarts preparation with the new cover size.
+        return
+      }
+      const result = await prepareParts(ids, post, independent, () => stale)
+      if (!stale) partImages.value = result
+    } catch (e) {
+      if (!stale) imageError.value = (e as Error).message || '返图处理失败，请取消配图后重试。'
+    } finally { if (!stale) preparing.value = false }
+  }, 180)
+  cleanup(() => { stale = true; clearTimeout(timer) })
+}, { immediate: true, flush: 'sync' })
+const missing = computed(() => selection.value.flatMap((item, i) => item.include && !partImages.value[i] ? [i + 1] : []))
 const preview = computed(() => {
   const { post, error } = text.value
   if (!post) return { error }
-  try { return { post: cover.value ? publicPost({ ...post, preview: cover.value }) : post } }
+  if (preparing.value) return { error: '正在本地压缩返图，可继续选择和调整顺序…' }
+  if (imageError.value) return { error: imageError.value }
+  try { return { post: publicPost({ ...post, preview: cover.value || undefined,
+    ...(included.value ? { partImages: partImages.value } : {}) }) } }
   catch (e) { return { error: (e as Error).message } }
 })
 watch([preview, cover, () => props.endpoint], () => {
@@ -77,20 +127,21 @@ watch([preview, cover, () => props.endpoint], () => {
 watch(action, value => emit('busy', !!value), { flush: 'sync' })
 watch(() => !published.value && (!!title.value || !!cover.value || confirmed.value || nickname.value !== initialName ||
   requested.value !== 'SAFE' || selection.value.length !== (initial ? 1 : 0) ||
-  selection.value[0]?.id !== initial?.id || selection.value[0]?.name !== initial?.name),
+  selection.value[0]?.id !== initial?.id || selection.value[0]?.name !== initial?.name ||
+  !!selection.value[0]?.include !== !!initial?.shots?.[0]?.id),
   value => emit('dirty', value), { flush: 'sync' })
 
 async function choose(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
-  if (!file || locked.value) return
+  if (!file || coverLocked.value) return
   confirmed.value = false
   error.value = ''
   action.value = 'image'
   try {
     if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 24 * 1024 * 1024) throw Error('请选择不超过 24 MB 的 PNG、JPEG 或 WebP 图片')
-    const budget = Math.min(previewBytes, Math.floor((maxWithPreview - (text.value.bytes || 0) - 50) / 4) * 3)
+    const budget = coverBudget(text.value.bytes || 0)
     if (budget <= 0) throw Error('没有剩余封面空间，请精简合集')
     const data = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader()
@@ -98,13 +149,21 @@ async function choose(event: Event) {
       reader.onerror = reader.onabort = () => reject(Error('无法读取图片'))
       reader.readAsDataURL(file)
     })
-    cover.value = await makePreview(data, budget)
-  } catch (e) { error.value = `${(e as Error).message}。${cover.value ? '仍保留原封面。' : '当前无封面。'}` }
+    const next = await makePreview(data, budget)
+    coverSource = data
+    cover.value = next
+    coverWarning.value = ''
+  } catch (e) { coverWarning.value = `${(e as Error).message}。${cover.value ? '仍保留原封面。' : '当前无封面。'}` }
   finally { action.value = '' }
+}
+function removeCover() {
+  coverSource = ''
+  cover.value = undefined
+  coverWarning.value = ''
 }
 async function publish() {
   const post = preview.value.post
-  if (!confirmed.value || !post || !props.endpoint || locked.value) return
+  if (!confirmed.value || !post || !props.endpoint || coverLocked.value) return
   action.value = 'post'
   error.value = ''
   try { published.value = await sendPost(props.endpoint, post) }
@@ -126,27 +185,28 @@ async function publish() {
           </select>
         </div>
         <div class="list">
-          <button v-for="s in matches.slice(0, limit)" :key="s.id" class="row option" :aria-pressed="selected.has(s.id)"
+          <button v-for="s in visible" :key="s.id" class="row option" :aria-pressed="selected.has(s.id)"
             :disabled="locked || (!selected.has(s.id) && (!s.tags.length || selection.length >= bundleLimit))" @click="toggle(s)">
             <span>{{ selected.has(s.id) ? '✓' : '＋' }}</span>
+            <img v-if="thumbnail(s.shots?.[0]?.id)" class="thumb" :src="thumbnail(s.shots?.[0]?.id)" loading="lazy" alt="首张返图" />
             <span class="label">{{ s.name || '未命名' }}<small v-if="s.folder">{{ s.folder }}</small></span>
             <small>{{ RATING_LABEL[s.category || 'SAFE'] }} · {{ s.tags.length }} 词</small>
           </button>
           <button v-if="matches.length > limit" @click="limit += 60">显示更多</button>
           <small v-if="!matches.length">{{ doc.sets.length ? '没有符合条件的组，试试其他关键词或分级。' : '本地库为空，请先创建提示词组。' }}</small>
         </div>
-        <div class="row"><strong>合集封面</strong><small>选填 · 本地压缩并移除元数据</small></div>
-        <input ref="picker" type="file" hidden accept="image/png,image/jpeg,image/webp" :disabled="locked" @change="choose" />
+        <div class="row"><strong>独立合集封面</strong><small>选填 · 占用返图空间</small></div>
+        <input ref="picker" type="file" hidden accept="image/png,image/jpeg,image/webp" :disabled="coverLocked" @change="choose" />
         <div class="row">
-          <button :disabled="locked" @click="picker?.click()">{{ action === 'image' ? '处理中…' : cover ? '更换封面' : '选择一张图片' }}</button>
-          <button v-if="cover" :disabled="locked" @click="cover = undefined">移除封面</button>
+          <button :disabled="coverLocked" @click="picker?.click()">{{ action === 'image' ? '处理中…' : cover ? '更换封面' : '选择一张图片' }}</button>
+          <button v-if="cover" :disabled="coverLocked" @click="removeCover">移除封面</button>
           <small v-else>PNG / JPEG / WebP ≤ 24 MB</small>
         </div>
         <img v-if="cover" :src="cover" alt="将公开发布的压缩封面" />
       </section>
       <section class="proof">
         <div class="row"><h3>公开预览</h3><strong>{{ selection.length }} / {{ bundleLimit }} 组</strong></div>
-        <small>图文合计最多 64 KB，长提示词可拆分为多套。</small>
+        <small>图文合计最多 64 KB。默认附各组首张返图，本地压缩并移除元数据，可逐组取消。</small>
         <input v-model="title" :disabled="locked" maxlength="80" placeholder="填写公开合集名" aria-label="合集名" />
         <div class="row">
           <input v-model="nickname" :disabled="locked" maxlength="24" placeholder="匿名昵称" aria-label="匿名昵称" />
@@ -163,6 +223,13 @@ async function publish() {
               <button :disabled="locked || i === selection.length-1" :aria-label="`下移第 ${i+1} 组`" @click="move(i, 1)">↓</button>
               <button :disabled="locked" :aria-label="`移除第 ${i+1} 组`" @click="selection.splice(i, 1)">×</button>
             </div>
+            <div v-if="shots[i] || item.include" class="row shot">
+              <img v-if="partImages[i] || (item.include && (!text.post || preparing) && thumbnail(shots[i]))"
+                :src="partImages[i] || thumbnail(shots[i])" :alt="`第 ${i+1} 组${partImages[i] ? '公开压缩图' : '本地返图'}`" />
+              <label><input v-model="item.include" type="checkbox" :disabled="locked" :aria-label="`第 ${i+1} 组附首张返图`" />附首张返图</label>
+              <small v-if="!item.include">纯文字</small>
+              <small v-else-if="!partImages[i]">{{ !text.post || preparing ? '待压缩' : '未附图' }}</small>
+            </div>
             <details v-if="text.post">
               <summary>查看正负面词 · {{ RATING_LABEL[library.get(item.id)?.category || 'SAFE'] }}</summary>
               <pre>{{ positive(i ? { ...text.post, ...text.post.bundle![i-1] } : text.post) }}</pre>
@@ -170,23 +237,25 @@ async function publish() {
             </details>
           </article>
         </div>
-        <small>合集分级不能低于所选组的最高分级，请同时考虑封面。</small>
+        <small>合集分级不能低于所选组的最高分级，请同时考虑返图和封面。</small>
         <div class="row ratings" role="group" aria-label="合集分级">
           <button v-for="(c,i) in CATEGORIES" :key="c" :disabled="locked || i < minimum" :aria-pressed="category === c" @click="requested = c">{{ RATING_LABEL[c] }}</button>
         </div>
         <p v-if="preview.error" role="status">{{ preview.error }}</p>
-        <details v-else-if="preview.post"><summary>查看实际发送的全部字段</summary><pre>{{ JSON.stringify(preview.post, null, 2) }}</pre></details>
+        <p v-if="preview.post && missing.length" role="alert">第 {{ missing.join('、') }} 组返图不可用或超出容量，将仅发布文字。可移除封面或减少其他配图。</p>
+        <details v-if="preview.post"><summary>查看实际发送的全部字段</summary><pre>{{ JSON.stringify(preview.post, null, 2) }}</pre></details>
       </section>
       <footer>
+        <div v-if="coverWarning" class="row"><span role="alert">{{ coverWarning }}</span><button @click="coverWarning = ''">知道了</button></div>
         <p v-if="error" role="alert">{{ error }}</p>
         <p v-if="published" role="status">已发布合集 #{{ published }}</p>
         <template v-else>
-          <small>将公开昵称、合集名、分级、全部所选组的公开名称、正负面词（含权重、分段名）{{ cover ? '和所选封面' : '，不附图' }}。不发送翻译、备注、目录、历史和设置。昵称未经验证。</small>
+          <small>将公开昵称、合集名、分级、全部所选组的公开名称、正负面词（含权重、分段名）{{ included ? `、${included} 张返图` : preview.post && !cover ? '，不附图' : '' }}{{ cover ? '、独立封面' : '' }}。不发送翻译、备注、目录、历史和设置。昵称未经验证。</small>
           <div class="row consent">
-            <label><input v-model="confirmed" type="checkbox" :disabled="locked || !preview.post || !endpoint" />
+            <label><input v-model="confirmed" type="checkbox" :disabled="coverLocked || !preview.post || !endpoint" />
               <span>我已核对分享权限、分级与隐私，同意通过 <bdi>{{ endpoint || '社区服务' }}</bdi> 公开发布到 GitHub Issues，<strong>无法自行撤回</strong>。</span>
             </label>
-            <button class="primary" :disabled="!confirmed || locked || !endpoint || !preview.post" @click="publish">{{ action === 'post' ? '发布中…' : '确认公开发布合集' }}</button>
+            <button class="primary" :disabled="!confirmed || coverLocked || !endpoint || !preview.post" @click="publish">{{ action === 'post' ? '发布中…' : '确认公开发布合集' }}</button>
           </div>
         </template>
       </footer>
@@ -211,6 +280,10 @@ input:not([type=checkbox]) { background:var(--bg) }
 .label,.label small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 [aria-pressed=true] { color:var(--accent); background:var(--accent-soft); border-color:var(--accent) }
 img { width:100%; max-height:200px; object-fit:contain; border-radius:12px; background:var(--bg) }
+.thumb { width:44px; height:44px; object-fit:cover; border-radius:7px }
+article .shot { margin-top:6px; justify-content:flex-start; gap:10px; flex-wrap:wrap; font-size:.9em }
+.shot img { width:84px; height:84px; border-radius:8px }
+.shot label { align-items:center }
 .proof { background:radial-gradient(ellipse at top right,var(--accent-soft),transparent 60%),var(--panel2); padding:16px; border:1px solid var(--border); border-radius:16px }
 article { padding:8px 0; border-bottom:1px solid var(--border) }
 article .row { gap:5px }

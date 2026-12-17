@@ -21,8 +21,8 @@ onMounted(() => {
         <button class="dismiss" aria-label="关闭公告" @click="dialog?.close()">×</button>
       </header>
       <div class="story">
-        <h2 id="release-title">发现页默认展示全部分级</h2>
-        <p>从精选插画合集出发，看看每幅画背后的提示词。</p>
+        <h2 id="release-title">选好提示词，自动带上返图</h2>
+        <p>有图发图文，无图发文字。发布前请核对预览、分级和隐私。</p>
         <div class="prints">
           <figure v-for="work in folio.slice(0, 3)" :key="work.name">
             <img :src="work.art" alt="" />
@@ -31,12 +31,12 @@ onMounted(() => {
         </div>
         <div class="features">
           <div>
-            <strong><Icon name="star" />收藏与筛选</strong>
-            <p>默认包含全年龄、16+ 和 18+ 投稿，可按分级筛选。内置示例已移至主题合集。</p>
+            <strong><Icon name="star" />直接选组</strong>
+            <p>在发布页搜索、切换本地组。默认附前 4 张返图，可调整顺序或全部移除。</p>
           </div>
           <div>
             <strong><Icon name="picture" />多图与公开合集</strong>
-            <p>单组与合集共用固定昵称，公开合集最多 50 组，图文合计不超过 64 KB。</p>
+            <p>合集默认附各组首张返图，可逐组取消。图文合计不超过 64 KB，注意检查缺图提示。</p>
           </div>
         </div>
         <p class="recap"><b>主页快捷发布</b> 点击组名旁的「＋ 发布作品」，发布后可按编号查看投稿。</p>

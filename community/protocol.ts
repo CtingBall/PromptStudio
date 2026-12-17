@@ -18,6 +18,7 @@ export interface Post extends PublicGroup {
   nickname: string
   category: Category
   preview?: string
+  partImages?: (string | null)[]
   extras?: string[]
   params?: GenerationParams
   firstName?: string
@@ -70,7 +71,7 @@ export function rating(value: unknown): Category {
   return value as Category
 }
 
-function publicGroup(input: unknown): PublicGroup {
+export function publicGroup(input: unknown): PublicGroup {
   const v = record(input)
   if (!Array.isArray(v.tags) || !v.tags.length || v.tags.length > 600) throw Error('每组需有 1–600 个提示词')
   return {
@@ -119,16 +120,29 @@ export function publicNickname(value: unknown) {
   return nickname
 }
 
-// Rebuild each level on both sides of the network. Never serialize a local set directly.
-export function publicPost(input: unknown): Post {
+// Draft fields only: the final size limit depends on the attachments. Always use publicPost before sending.
+export function draftFields(input: unknown): Post {
   const v = record(input)
   const nickname = publicNickname(v.nickname)
   const post: Post = { nickname, ...publicGroup(v), category: rating(v.category) }
   if (v.params !== undefined) post.params = publicParams(v.params)
+  return post
+}
+
+// Rebuild each level on both sides of the network. Never serialize a local set directly.
+export function publicPost(input: unknown): Post {
+  const v = record(input)
+  const post = draftFields(v)
   if (v.bundle !== undefined || v.firstName !== undefined) {
     if (!Array.isArray(v.bundle) || !v.bundle.length || v.bundle.length >= bundleLimit) throw Error(`合集需有 2–${bundleLimit} 组提示词`)
     post.firstName = text(v.firstName, 80, '首组标题')
     post.bundle = Array.from(v.bundle, publicGroup)
+  }
+  if (v.partImages !== undefined) {
+    if (!post.bundle || !Array.isArray(v.partImages) || v.partImages.length !== post.bundle.length + 1 || v.extras !== undefined)
+      throw Error('合集返图须与提示词组一一对应')
+    const images = Array.from(v.partImages, value => value === null ? null : validatePreview(value))
+    if (images.some(Boolean)) post.partImages = images
   }
   const encoder = new TextEncoder()
   // Keep legacy plain-text and single-preview submissions within old workers' text limit.

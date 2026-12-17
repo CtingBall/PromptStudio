@@ -2,15 +2,15 @@
 // File format: { format: 'prompt-studio', version: 2, sets, images: {id: dataURL}, dict }
 // Settings (API address / key) are never written or read.
 import type { PromptSet, Tag } from './types'
-import { doc, newSet, lookup, removeSets } from './store'
+import { doc, newSet, lookup, replaceImportedSet } from './store'
 import { uid, tagsFromPrompt, promptKey } from './tags'
-import { getImage, putImage } from './imagedb'
+import { deleteImage, getImage, putImage } from './imagedb'
 import { fileToDataUrl } from './image'
 import { readPngText, parseGenMeta } from './pngmeta'
 
 export type ImageMode = 'all' | 'cover' | 'none'
 
-interface Bundle { sets: PromptSet[]; images: Record<string, string>; dict: Record<string, string> }
+interface Bundle { sets: PromptSet[]; images: Record<string, string>; dict: Record<string, string>; backup?: boolean }
 
 function clone<T>(v: T): T { return JSON.parse(JSON.stringify(v)) }
 
@@ -26,7 +26,8 @@ async function bundle(sets: PromptSet[], mode: ImageMode): Promise<Bundle> {
   })
   for (const s of out) for (const x of s.shots || []) {
     const v = await getImage(x.id).catch(() => undefined)
-    if (v) images[x.id] = v
+    if (!v) throw new Error(`「${s.name}」返图读取失败（${x.id}），未能完整导出`)
+    images[x.id] = v
   }
   return { sets: out, images, dict }
 }
@@ -45,11 +46,13 @@ function download(text: string, name: string) {
 }
 
 /** Export the given sets. split=true writes one file per set. Returns total bytes. */
-export async function exportSets(sets: PromptSet[], mode: ImageMode, split: boolean): Promise<number> {
+export async function exportSets(sets: PromptSet[], mode: ImageMode, split: boolean, backup = false): Promise<number> {
   const day = new Date().toISOString().slice(0, 10)
   let bytes = 0
   if (!split || sets.length === 1) {
-    const text = stringify(await bundle(sets, mode))
+    const b = await bundle(sets, mode)
+    if (backup) b.backup = true
+    const text = stringify(b)
     bytes = text.length
     download(text, sets.length === 1 ? `${safeName(sets[0].name)}.prompt.json` : `prompts-${sets.length}组-${day}.json`)
     return bytes
@@ -71,6 +74,7 @@ export interface Candidate {
   conflict: boolean   // same id already exists (or earlier in this batch)
   dupOf?: string      // name of an existing / earlier set with the same prompt → only new images get added
   pick: boolean
+  backup?: boolean
 }
 
 // Region ids are local to a set; compare relation endpoints by box position.
@@ -102,7 +106,7 @@ export function planImport(list: Candidate[], mode: ConflictMode) {
     const conflict = !!existing
     const key = setKey(c.set)
     const target = existing && key && setKey(existing) === key ? existing : byKey.get(key)?.values().next().value
-    const action = existing && mode !== 'copy' ? mode : target ? 'merge' : 'add'
+    const action = existing && mode !== 'copy' ? mode : target && !c.backup ? 'merge' : 'add'
     const set = action === 'add' && existing ? { ...c.set, id: uid('s'), name: c.set.name + '（导入）' } : c.set
     if (c.pick && (action === 'add' || action === 'overwrite')) {
       if (existing && action === 'overwrite') byKey.get(setKey(existing))?.delete(existing)
@@ -135,7 +139,7 @@ function fixSet(raw: any): PromptSet | null {
 
 function normalize(data: any): Bundle {
   if (Array.isArray(data)) return { sets: data, images: {}, dict: {} }
-  if (data && Array.isArray(data.sets)) return { sets: data.sets, images: data.images || {}, dict: data.dict || {} }
+  if (data && Array.isArray(data.sets)) return { sets: data.sets, images: data.images || {}, dict: data.dict || {}, backup: data.backup === true }
   if (data && Array.isArray(data.tags)) return { sets: [data], images: {}, dict: {} }
   throw new Error('不是千夏绘卷的导出文件')
 }
@@ -145,9 +149,9 @@ export async function readFiles(files: File[]): Promise<{ list: Candidate[]; dic
   const list: Candidate[] = []
   const dict: Record<string, string> = {}
   const errors: string[] = []
-  const push = (set: PromptSet, images: Record<string, string>, source: string) => {
+  const push = (set: PromptSet, images: Record<string, string>, source: string, backup = false) => {
     setKey(set) // catch malformed layouts in this file, not during import
-    list.push({ set, images, source, conflict: false, pick: true })
+    list.push({ set, images, source, conflict: false, pick: true, backup })
   }
   const stem = (f: File) => f.name.replace(/\.[^.]+$/, '')
 
@@ -178,7 +182,7 @@ export async function readFiles(files: File[]): Promise<{ list: Candidate[]; dic
           const before = (s.shots || []).length
           s.shots = (s.shots || []).filter((x) => imgs[x.id]) // drop shots whose image wasn't exported
           if (s.shots.length < before) errors.push(`${f.name}：「${s.name}」有 ${before - s.shots.length} 张返图没有随文件导出，已忽略`)
-          push(s, imgs, f.name)
+          push(s, imgs, f.name, b.backup)
         }
       }
     } catch (e: any) {
@@ -223,22 +227,22 @@ export async function applyImport(list: Candidate[], dict: Record<string, string
       continue
     }
     const s = clone(c.set)
-    const shots = []
-    for (const x of s.shots || []) {
-      const data = c.images[x.id]
-      if (!data) continue
-      const nid = uid('img')
-      await putImage(nid, data)
-      shots.push({ ...x, id: nid })
-    }
-    s.shots = shots.length ? shots : undefined
-    s.updatedAt = Date.now()
-    if (c.action === 'overwrite') {
-      const pos = doc.sets.findIndex((x) => x.id === s.id)
-      removeSets([s.id]) // also frees its old images
-      doc.sets.splice(Math.max(0, pos), 0, s)
-    } else {
-      doc.sets.unshift(s)
+    const shots: NonNullable<PromptSet['shots']> = []
+    try {
+      for (const x of s.shots || []) {
+        const data = c.images[x.id]
+        if (!data) continue
+        const nid = uid('img')
+        await putImage(nid, data)
+        shots.push({ ...x, id: nid })
+      }
+      s.shots = shots.length ? shots : undefined
+      s.updatedAt = Date.now()
+      if (c.action === 'overwrite') replaceImportedSet(s)
+      else doc.sets.unshift(s)
+    } catch (e) {
+      await Promise.all(shots.map(x => deleteImage(x.id).catch(() => {})))
+      throw e
     }
     added.push(s)
   }

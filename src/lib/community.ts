@@ -1,6 +1,6 @@
 import { entry, isRichPost, maxSide, pageSize, previewBytes, previewPrefix, publicPost, validatePreview, type Feed, type Post } from '../../community/protocol.ts'
 import { uid, serializeTags } from './tags'
-import { bundleLimit, publicNickname } from '../../community/protocol.ts'
+import { bundleLimit, publicNickname, publicGroup, rating } from '../../community/protocol.ts'
 import type { Category, PromptSet } from './types'
 
 export { publicPost, type Feed, type Post }
@@ -66,7 +66,10 @@ export function pinName(endpoint:string, value:string | null) {
 }
 
 export function importPost(value: Post): PromptSet {
-  const { name, firstName, category, tags, negative } = publicPost(value)
+  // A member of a validated bundle is not a standalone upload (48 KB limit).
+  const { name, tags, negative } = publicGroup(value)
+  const category = rating(value.category)
+  const firstName = value.firstName ? publicPost(value).firstName : undefined
   const now = Date.now()
   return { id: uid('s'), name: firstName ?? name, category, negative, createdAt: now, updatedAt: now,
     tags: tags.map(tag => ({ ...tag, id: uid(), zh: '' })) }
@@ -104,6 +107,7 @@ async function request(origin: string, path: string, options: RequestInit) {
 export async function listPosts(origin: string, category: Category | 'ALL' = 'ALL', q = '', page = 1): Promise<Feed> {
   const params = new URLSearchParams({ category, q: q.trim(), page: String(page), preview: 'webp', rich: '1' })
   params.set('bundleLimit', String(bundleLimit))
+  params.set('partImages', '1')
   const data = await request(origin, '?' + params, {})
   if (!Array.isArray(data?.items) || data.items.length > pageSize || typeof data.more !== 'boolean') throw Error('社区响应异常')
   const items = data.items.map(entry) as Feed['items']
@@ -118,6 +122,7 @@ export async function sendPost(origin: string, post: Post): Promise<number> {
   if (path) {
     const probe = await request(origin, path, { method: 'GET' })
     if (rich && probe?.rich !== true) throw Error(unsupportedRich)
+    if (payload.partImages && probe?.partImages !== true) throw Error('当前站点尚不支持合集逐组返图，请升级服务或取消配图')
     if (payload.bundle && payload.bundle.length >= 12 && !(probe?.bundleLimit >= payload.bundle.length + 1)) throw Error('当前站点不支持超过 12 组的合集')
     if (!rich && probe?.preview !== 'webp') throw Error('社区服务尚不支持返图，请升级服务或移除返图后发布')
   }
