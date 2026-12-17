@@ -47,21 +47,44 @@ export function readIssue(row: Issue, env: AppConfig) {
   } catch { return } // Invalid or manually edited issue.
 }
 
+async function lookup(env: AppConfig, number: number) {
+  const path = `/repos/${env.REPO}/issues/${number}`
+  const row = await github(env, path).catch(e => { if (!(e instanceof GitHubNotFound)) throw e })
+  if (!row) return
+  const item = readIssue(row, env)
+  return item && item.post.number === number ? item : undefined
+}
+
+function reviewItem(item: NonNullable<ReturnType<typeof readIssue>>) {
+  return { ...item.post, hidden: item.hidden, reported: item.reported,
+    reasons: reasons.filter(r => item.labels.includes(reasonLabel(r))) }
+}
+
 export async function queue(env: AppConfig, params: URLSearchParams) {
   const status = params.get('status') ?? 'reported', page = Number(params.get('page') ?? 1)
-  if (!['reported', 'hidden'].includes(status) || !Number.isInteger(page) || page < 1 || page > 100) {
+  if (!['reported', 'hidden', 'visible'].includes(status) || !Number.isInteger(page) || page < 1 || page > 100) {
     throw new ClientError(400, '请检查审核状态和页码')
+  }
+  const raw = params.get('number')
+  if (raw !== null) {
+    const number = Number(raw)
+    if (params.getAll('number').length !== 1 || !/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(number)) {
+      throw new ClientError(400, '请检查帖子编号')
+    }
+    const item = await lookup(env, number)
+    return { items: item && (item.visible || item.hidden) ? [reviewItem(item)] : [], more: false }
   }
   const closed = status === 'hidden'
   const query = new URLSearchParams({ creator: env.BOT, state: closed ? 'closed' : 'open',
-    labels: `prompt-studio,${closed ? hidden : reported}`, sort: 'updated', direction: 'desc', page: String(page), per_page: String(pageSize) })
+    labels: status === 'visible' ? 'prompt-studio' : `prompt-studio,${closed ? hidden : reported}`,
+    sort: 'updated', direction: 'desc', page: String(page), per_page: String(pageSize) })
   const rows = await github(env, `/repos/${env.REPO}/issues?${query}`)
   if (!Array.isArray(rows) || rows.length > pageSize) throw Error('Invalid GitHub response')
   const items = []
   for (const row of rows) {
     const item = readIssue(row, env)
-    if (!item || !(closed ? item.hidden : item.visible && item.reported)) continue
-    items.push({ ...item.post, hidden: item.hidden, reasons: reasons.filter(r => item.labels.includes(reasonLabel(r))) })
+    if (!item || !(closed ? item.hidden : item.visible) || (status === 'reported' && !item.reported)) continue
+    items.push(reviewItem(item))
   }
   return { items, more: page < 100 && rows.length === pageSize }
 }
@@ -70,14 +93,12 @@ export async function moderate(env: AppConfig, data: unknown, report: boolean) {
   const { number, reason, action } = (data ?? {}) as Record<string, unknown>
   if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1 ||
       (report ? typeof reason !== 'string' || !reasons.includes(reason) :
-        typeof action !== 'string' || !['hide', 'restore', 'dismiss'].includes(action))) {
+        typeof action !== 'string' || !['hide', 'restore', 'dismiss', 'unlist'].includes(action))) {
     throw new ClientError(400, '请检查帖子编号、举报原因或审核操作')
   }
   const path = `/repos/${env.REPO}/issues/${number}`
-  const missing = new ClientError(404, '找不到社区帖子')
-  const row = await github(env, path).catch(e => { throw e instanceof GitHubNotFound ? missing : e })
-  const item = readIssue(row, env)
-  if (!item || item.post.number !== number) throw missing
+  const item = await lookup(env, number)
+  if (!item) throw new ClientError(404, '找不到社区帖子')
   const conflict = new ClientError(409, '帖子状态已变化，请刷新')
   if (report) {
     if (!item.visible) throw conflict
@@ -88,8 +109,9 @@ export async function moderate(env: AppConfig, data: unknown, report: boolean) {
       if (!Array.isArray(added) || !labels.every(l => added.some(x => x.name === l))) throw Error('Missing report labels')
     }
   } else {
-    if (action === 'restore' ? !item.hidden : !item.visible || !item.reported) throw conflict
-    const hide = action === 'hide'
+    const allowed = action === 'restore' ? item.hidden : item.visible && (action === 'unlist' ? !item.reported : item.reported)
+    if (!allowed) throw conflict
+    const hide = action === 'hide' || action === 'unlist'
     const labels = item.labels.filter(l => l !== reported && l !== hidden && (hide || !reasons.some(r => reasonLabel(r) === l)))
     if (hide) labels.push(hidden)
     // Dismissing a report must never reopen a concurrently closed issue.

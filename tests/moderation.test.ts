@@ -27,6 +27,8 @@ function call(path: string, data?: unknown, token?: string, env = config): Promi
   return gateway.fetch(req, { COMMUNITY: { fetch: (request: Request) => worker.fetch(request, env) } })
 }
 const review = (data: unknown) => call('/moderation', data, config.ADMIN_TOKEN)
+const lookup = async () => (await call('/moderation?number=4', undefined, config.ADMIN_TOKEN)).json()
+const unlist = { number: 4, action: 'unlist' }
 const list = async (status = 'reported') => (await call(`/moderation?status=${status}`, undefined, config.ADMIN_TOKEN)).json()
 const report = { number: 4, reason: 'spam' }
 const hide = { number: 4, action: 'hide' }, restore = { number: 4, action: 'restore' }
@@ -47,6 +49,9 @@ test('review and report validation, CORS, limits and auth fail before any GitHub
   const cors = await worker.fetch(new Request('https://worker.example/moderation', { method: 'OPTIONS' }), config)
   assert.match(cors.headers.get('Access-Control-Allow-Headers')!, /Authorization/)
   assert.equal((await call('/moderation')).status, 401)
+  assert.equal((await call('/moderation?number=4')).status, 401)
+  assert.equal((await call('/moderation?status=visible')).status, 401)
+  assert.equal((await call('/moderation', unlist)).status, 401)
   assert.equal((await call('/moderation', hide, 'wrong')).status, 401)
   assert.equal((await call('/moderation', hide, 'weak', { ...config, ADMIN_TOKEN: 'weak' })).status, 503)
   assert.equal((await call('/moderation', undefined, config.ADMIN_TOKEN, { ...config, READ_LIMIT: deny })).status, 429)
@@ -57,7 +62,8 @@ test('review and report validation, CORS, limits and auth fail before any GitHub
   }
   assert.equal((await call('/reports', 'a'.repeat(1024))).status, 413)
   assert.equal((await review({ number: 4, action: 'delete' })).status, 400)
-  for (const query of ['status=other', 'page=101']) {
+  for (const query of ['status=other', 'page=101', 'number=', 'number=0', 'number=-1', 'number=1.2',
+    'number=4e2', 'number=9007199254740992', 'number=4&number=5']) {
     assert.equal((await call(`/moderation?${query}`, undefined, config.ADMIN_TOKEN)).status, 400)
   }
   assert.equal(mock.mock.callCount(), 0)
@@ -71,15 +77,53 @@ test('no labels or PATCH on PRs, foreign issues, malformed posts or mismatched I
     return current ? Response.json(current) : new Response('private', { status: 404 })
   })
   assert.equal((await call('/reports', report)).status, 404)
+  assert.deepEqual(await lookup(), { items: [], more: false })
   for (const patch of [{ user: { ...issue.user, type: 'User' } }, { user: { ...issue.user, login: 'other[bot]' } },
     { repository_url: repo + 'x' }, { pull_request: {} }, { body: 'bad' }, { number: 7 }, { labels: [] },
     { body: issue.body.replace('SAFE', 'NSFW') }]) {
     current = { ...issue, ...patch }
     assert.equal((await call('/reports', report)).status, 404)
     assert.equal((await review(hide)).status, 404)
+    assert.equal((await review(unlist)).status, 404)
+    assert.deepEqual(await lookup(), { items: [], more: false })
   }
   current = { ...issue, state: 'closed' }
+  assert.deepEqual(await lookup(), { items: [], more: false })
+  assert.equal((await review(unlist)).status, 409)
   assert.equal((await review(restore)).status, 409)
+})
+
+test('visible queue includes reports; exact lookup follows unlist and restore through the gateway', async t => {
+  let row = structuredClone(issue)
+  const flagged = { ...issue, number: 5, labels: [...issue.labels, { name: 'ps-reported' }, { name: 'ps-report-spam' }] }
+  github(t, (url, method, body) => {
+    if (url.search) {
+      assert.equal(method, 'GET')
+      const params = url.searchParams
+      assert.equal(params.get('creator'), config.BOT)
+      assert.equal(params.get('state'), 'open')
+      assert.equal(params.get('labels'), 'prompt-studio')
+      assert.equal(params.get('page'), '2')
+      return Response.json([row, flagged, { ...issue, state: 'closed' }, { ...issue, pull_request: {} },
+        ...Array(6).fill({ ...issue, labels: [...issue.labels, { name: 'ps-hidden' }] })])
+    }
+    assert.equal(url.href, repo + '/issues/4')
+    if (method === 'GET') return Response.json(row)
+    assert.equal(method, 'PATCH')
+    row = { ...row, ...body, labels: body.labels.map((name: string) => ({ name })) }
+    return Response.json(row)
+  })
+  const page = await list('visible&page=2')
+  assert.equal(page.more, true)
+  assert.deepEqual(page.items.map(({ number, hidden, reported, reasons }) => [number, hidden, reported, reasons]),
+    [[4, false, false, []], [5, false, true, ['spam']]])
+  assert.deepEqual(await lookup(), { items: [page.items[0]], more: false })
+  assert.equal((await review(unlist)).status, 200)
+  assert.deepEqual(row, { ...issue, state: 'closed', labels: [...issue.labels, { name: 'ps-hidden' }] })
+  assert.deepEqual(await lookup(), { items: [{ ...page.items[0], hidden: true }], more: false })
+  assert.equal((await review(unlist)).status, 409)
+  assert.equal((await review(restore)).status, 200)
+  assert.deepEqual(row, issue)
 })
 
 test('anonymous reports merge as labels, dismiss clears them, hide and restore move between queues', async t => {
@@ -112,6 +156,8 @@ test('anonymous reports merge as labels, dismiss clears them, hide and restore m
     assert.deepEqual(await (await call('/reports', { ...report, reason, action: 'hide', reporter: 'reporter' })).json(), { ok: true })
   }
   assert.equal(adds, 2)
+  assert.equal((await review(unlist)).status, 409)
+  assert.equal((await list()).items[0].reported, true)
   assert.deepEqual((await list()).items[0].reasons, ['spam', 'privacy'])
   assert.doesNotMatch(await (await call('/posts')).text(), /privacy|spam/)
   assert.equal((await review({ number: 4, action: 'dismiss' })).status, 200)
@@ -122,6 +168,7 @@ test('anonymous reports merge as labels, dismiss clears them, hide and restore m
   assert.equal(row.state, 'closed')
   assert.equal((await list()).items.length, 0)
   assert.equal((await list('hidden')).items[0].hidden, true)
+  assert.equal((await list('hidden')).items[0].reported, false)
   assert.equal((await (await call('/posts')).json()).items.length, 0)
   assert.equal((await call('/reports', report)).status, 409)
   assert.equal((await review(restore)).status, 200)

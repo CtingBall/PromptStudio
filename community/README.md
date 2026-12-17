@@ -36,7 +36,9 @@ Worker 使用 WebCrypto RS256 签短期 JWT，换取仅目标仓库、仅 Issues
 - `GET /posts?rich=1&preview=webp` 读取全部增强字段。无 `preview=webp` 不返回任何图片；无 `rich=1` 不返回合集，单帖仅返回旧客户端可读字段，超出旧文本限制时跳过。过滤后可能出现空页，以 `more` 为准。
 - 在目标仓库预建 `ps-reported`、`ps-hidden` 和六个原因标签 `ps-report-spam`、`ps-report-rating`、`ps-report-privacy`、`ps-report-abuse`、`ps-report-copyright`、`ps-report-other`。`POST /reports` 接收 `{"number":4,"reason":"spam"}`，仅使用编号和上述固定原因后缀，不写入举报者资料或自由文本。相同原因合并，不统计人数。**原因与操作时间在 GitHub 公开可见，移除标签不清除事件历史**。举报不会自动隐藏帖子。
 - 在密码管理器中生成独立随机令牌（建议 64 位随机十六进制，允许 32–128 个无空格可见 ASCII 字符），在 `community` 目录运行 `npx wrangler@4 secret put ADMIN_TOKEN` 并在提示时输入。不要使用 GitHub 令牌，不写进配置或客户端构建产物。仅向核对过的受信任 HTTPS 服务发送 `Authorization: Bearer <令牌>`，泄露后立即轮换。未配置时审核接口返回 503，举报仍可由仓库维护者手动处理。
-- `GET /moderation?status=reported&page=1` 查看跨分级待审核列表（含成人内容），`status=hidden` 查看已隐藏列表；返回 `{items,more}`，每项另含 `hidden`、`reasons`。`POST /moderation` 示例 `{"number":4,"action":"hide"}`：`hide` 关闭被举报的 Issue 并保留原因；`dismiss` 驳回举报并清除原因；`restore` 仅重开本系统标记隐藏的 Issue 并清除原因。两种请求都需管理员认证。隐藏仅影响公共区，GitHub 原帖仍公开，搜索索引可能延迟更新；需要彻底下架时另行在仓库处理。
+- `/moderation` 的 GET 和 POST 均需管理员认证。`GET /moderation?status=reported&page=1` 查看跨分级待审核列表（默认，含成人内容），`status=visible` 查看全部可见投稿（含被举报的投稿），`status=hidden` 查看已隐藏投稿。按更新时间倒序分页，页码 1–100，返回 `{items,more}`，每项另含布尔值 `hidden`、`reported` 和原因列表 `reasons`。`reported` 表示当前待处理举报，不代表是否曾被举报。
+- `GET /moderation?number=4` 按正整数编号直接查询可见或已隐藏的投稿，不按队列过滤。返回至多一项，`more:false`；无匹配时返回 `{items:[],more:false}`。请先升级 Worker 再使用编号查询，旧版可能忽略 `number`，客户端应核对返回编号。现有网关已原样转发此路径的请求。
+- `POST /moderation` 示例 `{"number":4,"action":"unlist"}`：`unlist` 仅下架未被举报的可见投稿；`hide` 关闭被举报的可见 Issue 并保留原因；`dismiss` 驳回举报并清除原因；`restore` 仅重开本系统标记隐藏的 Issue 并清除原因。下架或隐藏仅影响公共区，GitHub 原帖仍公开，搜索索引可能延迟更新；需要彻底删除时另行在仓库处理。
 - 举报和审核写请求上限 1024 字节，成功返回 `{ok:true}`，与投稿共享写限流。审核列表与公开列表共享读限流。认证失败返回 401，状态冲突返回 409。GitHub 标签更新并非事务；避免多人同时处理同一帖子，遇到冲突、超时或 502 先刷新核对结果。
 
 ## 离线验证

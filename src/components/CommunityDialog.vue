@@ -312,6 +312,7 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
         <img src="/art/avatar-sm.webp" alt="" /><strong>公共区</strong>
         <nav class="flexline"><button v-for="t in tabs.slice(0,3)" :key="t" :aria-pressed="tab === t" :disabled="busy" @click="go(t)">{{ t }}</button></nav>
         <span class="spacer" />
+        <button class="ghost sm" :disabled="busy" title="管理公开投稿和举报，需要本站管理员令牌" @click="moderation=0">管理面板</button>
         <button class="plain" :disabled="busy" title="连接设置" aria-label="连接设置" @click="go('连接设置')">
           <svg viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>
         </button>

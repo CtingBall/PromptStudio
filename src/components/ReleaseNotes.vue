@@ -21,8 +21,8 @@ onMounted(() => {
         <button class="dismiss" aria-label="关闭公告" @click="dialog?.close()">×</button>
       </header>
       <div class="story">
-        <h2 id="release-title">不知道下一步？点问号按钮</h2>
-        <p>遇到带问号的虚线按钮，点一下就能查看还缺什么。补齐后再点一次，才会执行操作。</p>
+        <h2 id="release-title">公共区新增管理面板</h2>
+        <p>管理员可在公共区顶部进入面板，巡查公开投稿、处理举报、恢复已隐藏作品。普通浏览和投稿无需令牌。</p>
         <div class="prints">
           <figure v-for="work in folio.slice(0, 3)" :key="work.name">
             <img :src="work.art" alt="" />
@@ -31,15 +31,15 @@ onMounted(() => {
         </div>
         <div class="features">
           <div>
-            <strong><Icon name="star" />找到漏填的地方</strong>
-            <p>发布时漏填标题或忘记勾选声明？点发布即可定位，不会替你勾选或提交。</p>
+            <strong><Icon name="star" />按编号核对作品</strong>
+            <p>查看完整提示词与合集返图，图片按需展开。下架、恢复和驳回都需要再次确认。</p>
           </div>
           <div>
-            <strong><Icon name="picture" />边用边学</strong>
-            <p>编辑标签、生成变体、画框和导入导出时，都能在操作区查看提示。</p>
+            <strong><Icon name="picture" />调整审核界面</strong>
+            <p>在「界面偏好」设置紧凑列表、双栏比例和详情字号。外观仅保存在本机。</p>
           </div>
         </div>
-        <p class="recap"><b>键盘操作</b> 用 Tab 选中带问号的按钮，按回车也能查看提示。</p>
+        <p class="recap"><b>连续审核</b> 用 ↑ ↓ 切换投稿，确认操作时按 Esc 可取消。</p>
       </div>
       <footer>
         <button class="ghost" @click="dialog?.close()">继续创作</button>

@@ -34,7 +34,7 @@ function explain(event: Event) {
   if (event instanceof KeyboardEvent && event.repeat) return
   clear()
   active = el
-  const scope = el.closest('.modal, .lightbox, [role="dialog"]') ?? document
+  const scope = el.closest('dialog, .modal, .lightbox, [role="dialog"]') ?? document
   const dest = hint.target && scope.querySelector<HTMLElement>(hint.target)
   if (dest) {
     for (let p = dest.parentElement; p; p = p.parentElement) {
@@ -51,7 +51,7 @@ function explain(event: Event) {
   tip.className = 'guide-tip'
   tip.setAttribute('role', 'alert')
   tip.textContent = hint.reason
-  document.body.append(tip)
+  ;(el.closest('dialog[open]') ?? document.body).append(tip)
   if ((mark ?? el).getBoundingClientRect().top > innerHeight / 2) tip.classList.add('at-top')
   timer = window.setTimeout(clear, 5500)
 }
