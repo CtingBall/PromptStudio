@@ -19,7 +19,7 @@ test('rich projection preserves large seeds and group order, excluding local and
   assert.equal(importPost(clean).name, '月光')
   assert.equal(isRichPost(post), false)
   assert.equal(isRichPost({ ...post, preview }), false)
-  for (const fields of [{ params }, { preview, extras: Array(3).fill(preview) }, { firstName: 'A', bundle: Array(11).fill(group) }]) {
+  for (const fields of [{ params }, { preview, extras: Array(3).fill(preview) }, { firstName: 'A', bundle: Array(49).fill(group) }]) {
     assert.equal(isRichPost(publicPost({ ...post, ...fields })), true)
   }
 })
@@ -30,7 +30,7 @@ test('reject invalid parameters, orphaned fields, malformed images and invalid n
     assert.throws(() => publicPost({ ...post, params }))
   }
   for (const patch of [{ preview: undefined }, { extras: [] }, { extras: Array(4).fill(preview) }, { extras: [preview, 'https://example.com'] },
-    { firstName: '' }, { firstName: undefined }, { bundle: undefined }, { bundle: [] }, { bundle: Array(12).fill(group) },
+    { firstName: '' }, { firstName: undefined }, { bundle: undefined }, { bundle: [] }, { bundle: Array(50).fill(group) },
     { bundle: [{ ...group, tags: [] }] }, { bundle: [{ ...group, negative: null }] }, { bundle: [{ ...group, tags: [{ en: 'x', weight: 9 }] }] }]) {
     assert.throws(() => publicPost({ ...rich, ...patch }))
   }

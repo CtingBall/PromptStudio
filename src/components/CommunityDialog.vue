@@ -17,7 +17,7 @@ function switchForm() {
   publishingBundle.value = !publishingBundle.value
 }
 
-defineProps<{ current?: PromptSet }>()
+const props = defineProps<{ current?: PromptSet; startPublish?: boolean }>()
 const emit = defineEmits<{ close: []; select: [id: string]; toast: [msg: string] }>()
 const storageKey = 'ps-community-origin'
 const official = 'https://ctingball-promptstudio.pages.dev'
@@ -28,7 +28,8 @@ const scroll = ref<HTMLElement>()
 const back = ref<HTMLButtonElement>()
 const tabs = ['发现', '主题合集', '我的收藏', '发布当前组', '连接设置'] as const
 type Tab = typeof tabs[number]
-const tab = ref<Tab>('发现')
+const tab = ref<Tab>(props.startPublish ? '发布当前组' : '发现')
+const receipt = ref<{number:number; category:Category}>()
 const home = computed(() => tab.value === '发现')
 const series = [...new Set(folio.map(p => p.collection))].map(name => ({ name, works: folio.filter(p => p.collection === name) }))
 const album = ref('')
@@ -147,20 +148,14 @@ const works = computed(() => {
   if (tab.value === '我的收藏') return discover(active.value?.items ?? shelf.value, f)
   if (tab.value === '主题合集') return discover(folio.filter(p => !album.value || p.collection === album.value), f)
   // GitHub handles the full text search for remote posts; only apply facets locally.
-  const local = discover(folio, f)
-  const posts = discover(feed.value.items, { ...f, query: '' })
-  const mixed: Work[] = []
-  for (let i = 0; i < Math.max(local.length, posts.length); i++) {
-    if (posts[i]) mixed.push(posts[i])
-    if (local[i]) mixed.push(local[i])
-  }
-  return discover(mixed, { ...f, query: '' })
+  return discover(feed.value.items, { ...f, query: '' })
 })
+const publishedWork = computed(() => works.value.find(p => p.number && p.number === receipt.value?.number))
 function excerpt(p: Work) {
   const subject = p.tags.filter(t => !/^(masterpiece|best quality|ultra[- ]detailed|high quality|8k|4k)$/i.test(t.en))
   return (subject.length ? subject : p.tags).slice(0,3).map(t => t.en).join(' / ')
 }
-const hero = computed(() => home.value && filters.value.category === 'SAFE' && !filters.value.query && !filters.value.format && !filters.value.negative && !filters.value.weighted)
+const hero = computed(() => tab.value === '主题合集' && !album.value && !filters.value.query)
 let sequence = 0
 async function load(more = false) {
   const request = ++sequence
@@ -207,14 +202,15 @@ function connect(url: string) {
     const origin = communityOrigin(url.trim())
     localStorage.setItem(storageKey, origin)
     endpoint.value = origin
+    receipt.value = undefined
     restore()
     go('发现')
   } catch (e) { connectionError.value = (e as Error).message }
 }
 function published(number: number, category: Category) {
+  dirty.value = busy.value = false
+  receipt.value = {number, category}
   go('发现')
-  if (category !== 'SAFE') { filters.value.category = category; load() }
-  notify(`已发布 #${number}，搜索索引可能稍有延迟`)
 }
 const selected = ref<Work>()
 const frame = ref(0)
@@ -284,7 +280,7 @@ function take(post: Work) {
   emit('close')
 }
 watch(filters, () => scroll.value?.scrollTo(0,0), { deep: true })
-onMounted(() => { dialog.value?.showModal(); restore(); load() })
+onMounted(() => { dialog.value?.showModal(); restore(); if (home.value) load() })
 onUnmounted(() => { clearTimeout(timer); sequence++ })
 </script>
 
@@ -338,8 +334,8 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
           </div>
           <form class="tools flexline wrap" @submit.prevent="runSearch">
             <strong v-if="home">灵感画廊</strong>
-            <select v-if="tab !== '主题合集'" v-model="filters.category" aria-label="分级筛选" @change="runSearch"><option v-for="c in CATEGORIES" :key="c" :value="c">{{ RATING_LABEL[c] }}</option></select>
-            <select v-if="tab !== '主题合集'" v-model="filters.format" aria-label="作品形式"><option value="">全部形式</option><option value="bundle">公开合集</option><option value="multi">多图作品</option><option value="params">含生成参数</option><option value="shot">仅返图</option><option value="art">合集插画</option><option value="text">纯文字</option></select>
+            <select v-if="tab !== '主题合集'" v-model="filters.category" aria-label="分级筛选" @change="runSearch"><option value="ALL">全部分级</option><option v-for="c in CATEGORIES" :key="c" :value="c">{{ RATING_LABEL[c] }}</option></select>
+            <select v-if="tab !== '主题合集'" v-model="filters.format" aria-label="作品形式"><option value="">全部形式</option><option value="bundle">公开合集</option><option value="multi">多图作品</option><option value="params">含生成参数</option><option value="shot">仅返图</option><option v-if="!home" value="art">合集插画</option><option value="text">纯文字</option></select>
             <button type="button" :aria-pressed="filters.negative" @click="filters.negative = !filters.negative">含负面词</button>
             <button type="button" :aria-pressed="filters.weighted" @click="filters.weighted = !filters.weighted">含权重</button>
             <select v-model="filters.order" aria-label="排序"><option value="">默认排序</option><option value="visual">有图优先</option><option value="long">词条从多到少</option><option value="short">词条从少到多</option></select>
@@ -352,6 +348,11 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
             <button v-else :disabled="!works.length" @click="batch(resultGroups)">导入当前结果 · {{ resultGroups.length }} 组</button>
           </div>
           <p v-if="home && error" role="alert">社区暂时不可用：{{ error }} <button @click="load(page > 0)">重试</button></p>
+          <p v-if="home && receipt" class="flexline wrap" role="status">已发布 #{{ receipt.number }} · {{ RATING_LABEL[receipt.category] }}
+            <button v-if="publishedWork" @click="open(publishedWork)">查看刚发布的作品</button>
+            <button v-else :disabled="loading" @click="reset">{{ loading ? '正在同步…' : '当前列表未显示，重置并刷新' }}</button>
+            <button class="plain" aria-label="关闭发布提示" @click="receipt=undefined">✕</button>
+          </p>
           <div class="tiles" :class="{ dense }">
             <article v-for="p in works" :key="workId(p)">
               <button class="tile" @click="open(p)">
@@ -360,12 +361,12 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
                   <span v-else class="typecover" :style="{ '--h': ((p.number || 1)*73+115)%360 }"><i>“</i><span>{{ excerpt(p) }}</span></span>
                   <small>{{ p.bundle ? `公开合集 · ${p.bundle.length+1} 组` : p.art ? p.collection + ' · 插画' : p.extras ? `返图 · ${p.extras.length+1} 张` : p.preview ? '返图' : '纯文字' }}{{ p.params ? ' · 参数' : '' }}</small>
                 </span>
-                <span class="info"><b>{{ p.name }}</b><span>{{ p.nickname }}　·　{{ members(p).reduce((n,m)=>n+m.tags.length,0) }} 词</span></span>
+                <span class="info"><b>{{ p.name }}</b><span>{{ p.number ? `#${p.number} · ${RATING_LABEL[p.category]} · ` : '' }}{{ p.nickname }}　·　{{ members(p).reduce((n,m)=>n+m.tags.length,0) }} 词</span></span>
               </button>
               <button class="heart" :aria-label="saved.has(workId(p)) ? '取消收藏' : '收藏'" :aria-pressed="saved.has(workId(p))" @click="toggle(p)"><svg viewBox="0 0 24 24"><path d="M12 21 3.5 12C-2 4 8 0 12 6c4-6 14-2 8.5 6Z"/></svg></button>
             </article>
           </div>
-          <div v-if="!works.length && !(home && loading)" class="empty"><h2>{{ tab === '我的收藏' && !shelf.length ? '还没有收藏' : '当前条件下没有作品' }}</h2><p>{{ tab === '我的收藏' && !shelf.length ? '点画面右上角的爱心，留下喜欢的提示词。' : '试试其他分级或关键词。新帖可能需要一段时间才能被搜到。' }}</p><button @click="go('发现')">浏览全部全年龄作品</button></div>
+          <div v-if="!works.length && !(home && loading)" class="empty"><h2>{{ tab === '我的收藏' && !shelf.length ? '还没有收藏' : '当前条件下没有作品' }}</h2><p>{{ tab === '我的收藏' && !shelf.length ? '点画面右上角的爱心，留下喜欢的提示词。' : '试试其他分级或关键词。新帖可能需要一段时间才能被搜到。' }}</p><button @click="go('发现')">浏览全部分级投稿</button></div>
           <div v-if="home && feed.more" class="more"><button :disabled="loading" @click="load(true)">{{ loading ? '载入中…' : '加载更多投稿 ↓' }}</button></div>
         </template>
       </div>

@@ -103,7 +103,7 @@ async function manualBackup() {
 // ---- layout / appearance ----
 const showOut = ref(false)
 const showShare = ref(false)
-const panel = ref<'' | 'reverse' | 'community'>('')
+const panel = ref<'' | 'reverse' | 'community' | 'publish'>('')
 // Only mark a release when its dialog actually opens, never during onboarding.
 const releaseKey = `ps-release:${APP_VERSION}`
 const showRelease = ref(localStorage.getItem(releaseKey) !== '1')
@@ -680,6 +680,7 @@ function clampMaxImages() {
               <button class="ghost icon-btn" :class="{ fav: current.favorite }" title="收藏"
                 @click="current.favorite = !current.favorite; touch(current!)"><Icon name="star" :class="{ off: !current.favorite }" /></button>
               <input v-model="current.name" class="title-input" @change="touch(current!)" />
+              <button title="预览并发布当前组到公共区" @click="panel='publish'">＋ 发布作品</button>
             </div>
             <div class="row wrap hero-meta">
               <span :key="curStatus" :class="['status-pill', 'st-' + curStatus]" :title="STATUS_INFO[curStatus].hint"><Icon :name="STATUS_INFO[curStatus].icon" />{{ STATUS_INFO[curStatus].label }}</span>
@@ -955,7 +956,7 @@ function clampMaxImages() {
       @close="xfer = ''" @toast="flash" @select="reveal" />
     <Credits />
     <ReverseDialog v-if="panel === 'reverse'" @toast="flash" @select="reveal" @close="panel = ''" />
-    <CommunityDialog v-if="panel === 'community'" :current="current" @toast="flash" @select="reveal" @close="panel = ''" />
+    <CommunityDialog v-if="panel === 'community' || panel === 'publish'" :start-publish="panel === 'publish'" :current="current" @toast="flash" @select="reveal" @close="panel = ''" />
     <ShareDialog v-if="showShare" :current="selectedId" @close="showShare = false" @toast="flash" @select="reveal" />
     <GenerateDialog v-if="showGen" :initial-mode="genMode" :initial-raw="genRaw" @close="showGen = false" @apply="applyGenerated" />
   </div>

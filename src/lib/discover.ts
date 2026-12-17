@@ -16,13 +16,13 @@ export function parameters(p: Work) {
     ['分辨率',v.width && v.height ? `${v.width} × ${v.height}` : undefined],['种子',v.seed]]
     .filter(([,value]) => value != null).map(([label,value]) => [String(label),String(value)])
 }
-export type Filters = { category: Category; query: string; format: string; negative: boolean; weighted: boolean; order: string }
+export type Filters = { category: Category | 'ALL'; query: string; format: string; negative: boolean; weighted: boolean; order: string }
 export function defaults(): Filters {
-  return { category: 'SAFE', query: '', format: '', negative: false, weighted: false, order: '' }
+  return { category: 'ALL', query: '', format: '', negative: false, weighted: false, order: '' }
 }
 export function discover(items: Work[], f: Filters) {
   const q = f.query.toLowerCase().trim()
-  const result = items.filter(p => p.category === f.category &&
+  const result = items.filter(p => (f.category === 'ALL' || p.category === f.category) &&
     (!f.format || (f.format === 'shot' ? !!p.preview : f.format === 'art' ? !!p.art :
       f.format === 'bundle' ? !!p.bundle : f.format === 'multi' ? !!p.extras?.length :
       f.format === 'params' ? !!p.params : !p.art && !p.preview)) &&
@@ -65,8 +65,8 @@ export function pack(items: Work[], albums: Album[]) {
   return JSON.stringify({ version:2, items:items.map(p => p.art ? workId(p) : p), albums })
 }
 // The first member of each rating supplies its cover. Never preview another rating.
-export function albumView(a: Album, index: Map<string, Work>, category: Category) {
-  const items = a.ids.map(id => index.get(id)).filter((p): p is Work => p?.category === category)
+export function albumView(a: Album, index: Map<string, Work>, category: Filters['category']) {
+  const items = a.ids.map(id => index.get(id)).filter((p): p is Work => !!p && (category === 'ALL' || p.category === category))
   return { ...a, items, cover:items[0]?.art || items[0]?.preview }
 }
 export function assignWork(albums: Album[], id: string, choices: string[]) {

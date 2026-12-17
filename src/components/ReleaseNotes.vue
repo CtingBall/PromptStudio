@@ -21,7 +21,7 @@ onMounted(() => {
         <button class="dismiss" aria-label="关闭公告" @click="dialog?.close()">×</button>
       </header>
       <div class="story">
-        <h2 id="release-title">在公共区画廊，遇见下一幅画</h2>
+        <h2 id="release-title">发现页默认展示全部分级</h2>
         <p>从精选插画合集出发，看看每幅画背后的提示词。</p>
         <div class="prints">
           <figure v-for="work in folio.slice(0, 3)" :key="work.name">
@@ -32,14 +32,14 @@ onMounted(() => {
         <div class="features">
           <div>
             <strong><Icon name="star" />收藏与筛选</strong>
-            <p>点爱心收藏作品，按返图、权重或负面词筛选灵感。</p>
+            <p>默认包含全年龄、16+ 和 18+ 投稿，可按分级筛选。内置示例已移至主题合集。</p>
           </div>
           <div>
             <strong><Icon name="picture" />多图与公开合集</strong>
-            <p>新版服务支持最多 4 张返图、选填生成参数、整套发布与举报审核。</p>
+            <p>单组与合集共用固定昵称，公开合集最多 50 组，图文合计不超过 64 KB。</p>
           </div>
         </div>
-        <p class="recap"><b>上版回顾 · V0.5.0</b> 公共区开放匿名投稿，新增图片反推与智能筛选，修复备份恢复问题。</p>
+        <p class="recap"><b>主页快捷发布</b> 点击组名旁的「＋ 发布作品」，发布后可按编号查看投稿。</p>
       </div>
       <footer>
         <button class="ghost" @click="dialog?.close()">继续创作</button>

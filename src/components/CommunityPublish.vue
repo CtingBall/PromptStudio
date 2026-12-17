@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/types'
 import { anonymousName, makePreview, positive, publicPost, sendPost, type Post } from '../lib/community'
+import { pinnedName } from '../lib/community'
+import PinAuthor from './PinAuthor.vue'
 import { maxBytes, maxWithPreview, previewBytes } from '../../community/protocol'
 import { getImage, imgSrc } from '../lib/imagedb'
 
@@ -51,7 +53,7 @@ const preview = computed(() => {
 
 let initialName = ''
 watch(() => props.current?.id, () => {
-  nickname.value = initialName = anonymousName()
+  nickname.value = initialName = pinnedName(props.endpoint) || anonymousName()
   title.value = props.current?.name || ''
   level.value = props.current?.category || 'SAFE'
   published.value = undefined
@@ -166,6 +168,7 @@ async function publish() {
             <input v-model="nickname" maxlength="24" aria-label="匿名昵称" :disabled="locked" />
             <button :disabled="locked" @click="nickname = anonymousName()">随机昵称</button>
           </div>
+          <PinAuthor :endpoint="endpoint" :name="nickname" :locked="locked" />
         </div>
         <div>
           <div class="caption">内容分级</div>

@@ -1,5 +1,6 @@
 import { entry, isRichPost, maxSide, pageSize, previewBytes, previewPrefix, publicPost, validatePreview, type Feed, type Post } from '../../community/protocol.ts'
 import { uid, serializeTags } from './tags'
+import { bundleLimit, publicNickname } from '../../community/protocol.ts'
 import type { Category, PromptSet } from './types'
 
 export { publicPost, type Feed, type Post }
@@ -55,6 +56,15 @@ export function anonymousName() {
   return `匿名画师-${crypto.randomUUID().slice(0, 6)}`
 }
 
+export function pinnedName(endpoint:string) {
+  try { return publicNickname(localStorage.getItem('ps-author:' + endpoint)) } catch { return '' }
+}
+export function pinName(endpoint:string, value:string | null) {
+  const key = 'ps-author:' + endpoint
+  if (value === null) localStorage.removeItem(key)
+  else localStorage.setItem(key, publicNickname(value))
+}
+
 export function importPost(value: Post): PromptSet {
   const { name, firstName, category, tags, negative } = publicPost(value)
   const now = Date.now()
@@ -91,12 +101,13 @@ async function request(origin: string, path: string, options: RequestInit) {
   return data
 }
 
-export async function listPosts(origin: string, category: Category = 'SAFE', q = '', page = 1): Promise<Feed> {
+export async function listPosts(origin: string, category: Category | 'ALL' = 'ALL', q = '', page = 1): Promise<Feed> {
   const params = new URLSearchParams({ category, q: q.trim(), page: String(page), preview: 'webp', rich: '1' })
+  params.set('bundleLimit', String(bundleLimit))
   const data = await request(origin, '?' + params, {})
   if (!Array.isArray(data?.items) || data.items.length > pageSize || typeof data.more !== 'boolean') throw Error('社区响应异常')
   const items = data.items.map(entry) as Feed['items']
-  return { items: items.filter(item => item.category === category), more: data.more }
+  return { items: items.filter(item => category === 'ALL' || item.category === category), more: data.more }
 }
 
 export async function sendPost(origin: string, post: Post): Promise<number> {
@@ -107,6 +118,7 @@ export async function sendPost(origin: string, post: Post): Promise<number> {
   if (path) {
     const probe = await request(origin, path, { method: 'GET' })
     if (rich && probe?.rich !== true) throw Error(unsupportedRich)
+    if (payload.bundle && payload.bundle.length >= 12 && !(probe?.bundleLimit >= payload.bundle.length + 1)) throw Error('当前站点不支持超过 12 组的合集')
     if (!rich && probe?.preview !== 'webp') throw Error('社区服务尚不支持返图，请升级服务或移除返图后发布')
   }
   const data = await request(origin, path, {

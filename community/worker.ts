@@ -50,12 +50,13 @@ async function publish(req: Request, env: Env, withPreview: boolean, rich: boole
   return reply(withPreview ? { number: issue.number, preview: 'webp' } : { number: issue.number }, 201)
 }
 
+import { bundleLimit } from './protocol.ts'
 async function browse(url: URL, env: Env) {
   const params = url.searchParams
   const page = Number(params.get('page') ?? 1)
   const keyword = (params.get('q') ?? '').trim()
   let category
-  try { category = rating(params.get('category') ?? 'SAFE') }
+  try { category = params.get('category') === 'ALL' ? 'ALL' : rating(params.get('category') ?? 'SAFE') }
   catch { return fail(400, '无效分级') }
   if (!Number.isInteger(page) || page < 1 || page > 100 || !/^[\p{L}\p{N}\p{M} _.,()'-]{0,64}$/u.test(keyword)) {
     return fail(400, '请检查页码或搜索词（最多 64 字，不支持特殊符号）')
@@ -64,11 +65,12 @@ async function browse(url: URL, env: Env) {
   let path
   if (keyword) {
     const slug = env.BOT.slice(0, -'[bot]'.length)
-    query.set('q', `repo:${env.REPO} is:issue is:open author:app/${slug} label:prompt-studio label:${category} in:title,body "${keyword}"`)
+    const facet = category === 'ALL' ? '' : ` label:${category}`
+    query.set('q', `repo:${env.REPO} is:issue is:open author:app/${slug} label:prompt-studio${facet} in:title,body "${keyword}"`)
     path = '/search/issues'
   } else {
     query.set('creator', env.BOT)
-    query.set('labels', `prompt-studio,${category}`)
+    query.set('labels', category === 'ALL' ? 'prompt-studio' : `prompt-studio,${category}`)
     query.set('state', 'open')
     path = `/repos/${env.REPO}/issues`
   }
@@ -78,8 +80,9 @@ async function browse(url: URL, env: Env) {
   const items: Entry[] = []
   for (const row of rows) {
     const item = readIssue(row, env)
-    if (!item?.visible || item.post.category !== category) continue
+    if (!item?.visible || (category !== 'ALL' && item.post.category !== category)) continue
     const { post } = item
+    if (post.bundle && post.bundle.length >= 12 && Number(params.get('bundleLimit')) < post.bundle.length + 1) continue
     if (params.get('rich') !== '1' && isRichPost(post)) {
       if (post.bundle) continue
       delete post.params
@@ -117,7 +120,7 @@ export default {
         return reply(await queue(env, url.searchParams))
       }
       if (writing) return await publish(req, env, withPreview, rich)
-      if (rich) return reply({ rich: true })
+      if (rich) return reply({ rich: true, bundleLimit })
       return withPreview ? reply({ preview: 'webp' }) : await browse(url, env)
     } catch (e) {
       if (e instanceof ClientError) return fail(e.status, e.message)

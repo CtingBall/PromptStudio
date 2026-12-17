@@ -35,16 +35,17 @@ test('album cover and count never expose a different rating',()=>{
   assert.equal(albumView(a,index,'SFW').items.length,0)
 })
 test('discover: rating enforced across search and stacked filters', () => {
-  assert.deepEqual(discover(items, defaults()), [first,post])
-  for (const query of ['cloud','天空','blur','B']) assert.deepEqual(discover(items,{...defaults(),query,negative:true,weighted:true}),[post])
+  assert.deepEqual(discover(items, defaults()), items)
+  assert.deepEqual(discover(items,{...defaults(),category:'SAFE'}), [first,post])
+  for (const query of ['cloud','天空','blur','B']) assert.deepEqual(discover(items,{...defaults(),query,negative:true,weighted:true}),[post,items[2]])
   assert.deepEqual(discover(items,{...defaults(),query:'四季'}),[first])
   assert.deepEqual(discover(items,{...defaults(),category:'NSFW'}),[items[2]])
 })
 test('discover: distinguish sample art, real previews and text without changing input order', () => {
-  assert.deepEqual(discover(items,{...defaults(),format:'text'}),[post])
+  assert.deepEqual(discover(items,{...defaults(),format:'text'}),[post,items[2]])
   assert.deepEqual(discover(items,{...defaults(),format:'art'}),[first])
   assert.deepEqual(discover(items,{...defaults(),format:'shot'}),[])
-  assert.deepEqual(discover(items,{...defaults(),order:'long'}),[post,first])
+  assert.deepEqual(discover(items,{...defaults(),order:'long'}),[post,items[2],first])
   assert.equal(items[0],first)
 })
 test('shelf: resolve art locally and discard remote art fields', () => {

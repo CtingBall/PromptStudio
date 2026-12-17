@@ -112,15 +112,21 @@ export function isRichPost(post: Post): boolean {
   return post.extras !== undefined || post.params !== undefined || post.bundle !== undefined || post.firstName !== undefined
 }
 
+export const bundleLimit = 50
+export function publicNickname(value: unknown) {
+  const nickname = text(value, 24, '匿名昵称')
+  if (!/^[\p{L}\p{N}_ -]+$/u.test(nickname)) throw Error('昵称只允许文字、数字、空格、下划线和短横线')
+  return nickname
+}
+
 // Rebuild each level on both sides of the network. Never serialize a local set directly.
 export function publicPost(input: unknown): Post {
   const v = record(input)
-  const nickname = text(v.nickname, 24, '匿名昵称')
-  if (!/^[\p{L}\p{N}_ -]+$/u.test(nickname)) throw Error('昵称只允许文字、数字、空格、下划线和短横线')
+  const nickname = publicNickname(v.nickname)
   const post: Post = { nickname, ...publicGroup(v), category: rating(v.category) }
   if (v.params !== undefined) post.params = publicParams(v.params)
   if (v.bundle !== undefined || v.firstName !== undefined) {
-    if (!Array.isArray(v.bundle) || !v.bundle.length || v.bundle.length > 11) throw Error('合集需有 2–12 组提示词')
+    if (!Array.isArray(v.bundle) || !v.bundle.length || v.bundle.length >= bundleLimit) throw Error(`合集需有 2–${bundleLimit} 组提示词`)
     post.firstName = text(v.firstName, 80, '首组标题')
     post.bundle = Array.from(v.bundle, publicGroup)
   }

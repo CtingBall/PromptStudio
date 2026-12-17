@@ -165,7 +165,7 @@ test('client sends a credentialless allowlisted request and filters unsafe respo
     return Response.json({ items: [item, { ...item, category: 'NSFW' }], more: false })
   })
   assert.equal(await sendPost(origin, post), 7)
-  const feed = await listPosts(origin)
+  const feed = await listPosts(origin, 'SAFE')
   assert.equal(feed.items.length, 1)
   assert.doesNotMatch(JSON.stringify(feed), /private/)
 })
@@ -201,6 +201,16 @@ test('worker defaults SAFE; ignores wrong author, repository, rating, closed, PR
   assert.doesNotMatch(JSON.stringify(data), /private/)
 })
 
+test('ALL includes all valid ratings in repository order but is not a publishing category', async t => {
+  mockGitHub(t, url => {
+    assert.equal(new URL(url).searchParams.get('labels'), 'prompt-studio')
+    return Response.json(['SFW','NSFW','SAFE'].map((c,i)=>({...issue,number:5-i,labels:JSON.parse(JSON.stringify(issue.labels).replace('SAFE',c)),body:issue.body.replace('SAFE',c)})))
+  })
+  const data = await (await worker.fetch(get('?category=ALL'), {...env})).json()
+  assert.deepEqual(data.items.map(p=>p.category),['SFW','NSFW','SAFE'])
+  assert.equal((await worker.fetch(write({...post, category:'ALL'}),env)).status,400)
+})
+
 test('search is paginated and scoped; invalid qualifiers, size and category rejected', async t => {
   const upstream = mockGitHub(t, url => {
     const params = new URL(url).searchParams
@@ -209,7 +219,7 @@ test('search is paginated and scoped; invalid qualifiers, size and category reje
     return Response.json({ total_count: 21, items: [] })
   })
   assert.equal((await (await worker.fetch(get('?category=SFW&q=garden&page=2'), { ...env })).json()).more, true)
-  for (const q of ['?q=repo:other', '?page=101', '?category=ALL']) assert.equal((await worker.fetch(get(q), env)).status, 400)
+  for (const q of ['?q=repo:other', '?page=101', '?category=INVALID']) assert.equal((await worker.fetch(get(q), env)).status, 400)
   assert.equal((await worker.fetch(write({ ...post, category: null }), env)).status, 400)
   assert.equal((await worker.fetch(write('x'.repeat(50000)), env)).status, 413)
   assert.equal(upstream.mock.callCount(), 2)

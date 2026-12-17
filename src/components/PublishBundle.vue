@@ -3,11 +3,14 @@ import { computed, ref, watch } from 'vue'
 import { doc } from '../lib/store'
 import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/types'
 import { anonymousName, makePreview, positive, publicPost, sendPost } from '../lib/community'
+import { pinnedName } from '../lib/community'
+import PinAuthor from './PinAuthor.vue'
+import { bundleLimit } from '../../community/protocol.ts'
 import { maxWithPreview, previewBytes } from '../../community/protocol'
 
 const props = defineProps<{ current?: PromptSet; endpoint: string }>()
 const emit = defineEmits<{ busy: [value: boolean]; published: [number: number, category: Category]; dirty: [value: boolean] }>()
-const initialName = anonymousName()
+const initialName = pinnedName(props.endpoint) || anonymousName()
 const nickname = ref(initialName)
 const title = ref('')
 const query = ref('')
@@ -35,7 +38,7 @@ watch([query, filter], () => limit.value = 60)
 function toggle(s: PromptSet) {
   if (locked.value) return
   if (selected.value.has(s.id)) selection.value = selection.value.filter(item => item.id !== s.id)
-  else if (selection.value.length < 12 && s.tags.length) selection.value.push({ id: s.id, name: s.name })
+  else if (selection.value.length < bundleLimit && s.tags.length) selection.value.push({ id: s.id, name: s.name })
 }
 function move(i: number, delta: number) {
   const next = selection.value.slice()
@@ -124,7 +127,7 @@ async function publish() {
         </div>
         <div class="list">
           <button v-for="s in matches.slice(0, limit)" :key="s.id" class="row option" :aria-pressed="selected.has(s.id)"
-            :disabled="locked || (!selected.has(s.id) && (!s.tags.length || selection.length >= 12))" @click="toggle(s)">
+            :disabled="locked || (!selected.has(s.id) && (!s.tags.length || selection.length >= bundleLimit))" @click="toggle(s)">
             <span>{{ selected.has(s.id) ? '✓' : '＋' }}</span>
             <span class="label">{{ s.name || '未命名' }}<small v-if="s.folder">{{ s.folder }}</small></span>
             <small>{{ RATING_LABEL[s.category || 'SAFE'] }} · {{ s.tags.length }} 词</small>
@@ -142,12 +145,14 @@ async function publish() {
         <img v-if="cover" :src="cover" alt="将公开发布的压缩封面" />
       </section>
       <section class="proof">
-        <div class="row"><h3>公开预览</h3><strong>{{ selection.length }} / 12 组</strong></div>
+        <div class="row"><h3>公开预览</h3><strong>{{ selection.length }} / {{ bundleLimit }} 组</strong></div>
+        <small>图文合计最多 64 KB，长提示词可拆分为多套。</small>
         <input v-model="title" :disabled="locked" maxlength="80" placeholder="填写公开合集名" aria-label="合集名" />
         <div class="row">
           <input v-model="nickname" :disabled="locked" maxlength="24" placeholder="匿名昵称" aria-label="匿名昵称" />
           <button :disabled="locked" @click="nickname = anonymousName()">随机昵称</button>
         </div>
+        <PinAuthor :endpoint="endpoint" :name="nickname" :locked="locked" />
         <small>按下列顺序发布，首组为主组。可修改公开组名，不影响本地。</small>
         <div class="order">
           <article v-for="(item, i) in selection" :key="item.id">
