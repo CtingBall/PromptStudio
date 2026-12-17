@@ -2,9 +2,12 @@ import { test, type TestContext } from 'node:test'
 import { generateKeyPairSync, verify } from 'node:crypto'
 import assert from 'node:assert/strict'
 import worker from '../community/worker.ts'
-import { communityKey, communityOrigin, importPost, listPosts, positive, publicPost, sendPost } from '../src/lib/community.ts'
+import gateway from '../community/gateway/public/_worker.js'
+import { communityKey, communityOrigin, importPost, listPosts, makePreview, positive, publicPost, sendPost } from '../src/lib/community.ts'
 
 const origin = 'https://worker.example'
+const prefix = 'data:image/webp;base64,'
+const preview = prefix + 'UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoCAAIAAUAmJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAA='
 const post = {
   nickname: '匿名画师-123', name: '花园', category: 'SAFE' as const,
   tags: [{ en: 'garden', weight: 1.2, section: 'Scene', zh: 'private', id: 'private', note: 'private' }],
@@ -44,7 +47,7 @@ function mockGitHub(t: TestContext, handle: (url: string, init: RequestInit) => 
   })
 }
 const get = (query = '') => new Request(origin + '/posts' + query)
-const write = (input: unknown) => new Request(origin + '/posts', {
+const write = (input: unknown, path = '') => new Request(origin + '/posts' + path, {
   method: 'POST', headers: { 'content-type': 'application/json', 'CF-Connecting-IP': '192.0.2.1' }, body: JSON.stringify(input),
 })
 const issue = {
@@ -60,6 +63,77 @@ test('community imports preserve distinct sections, order and rating', () => {
   assert.notEqual(key, communityKey({ ...a, tags: [...a.tags].reverse() }))
   assert.notEqual(key, communityKey({ ...a, tags: a.tags.map(t => ({ ...t, section: 'Sky' })) }))
   assert.equal(key, communityKey({ ...a, id: 'other' }))
+})
+
+test('worker validates WebP container, frame dimensions, canonical encoding, byte limits and opt-in', async t => {
+  const upstream = t.mock.method(globalThis, 'fetch', async () => Response.error())
+  const corrupt = (offset: number, value: number) => {
+    const bytes = Buffer.from(preview.slice(prefix.length), 'base64')
+    bytes.writeUInt16LE(value, offset)
+    return prefix + bytes.toString('base64')
+  }
+  for (const value of [null, '', [preview], 'https://example.com', prefix + 'AAAA', preview + '\n', preview.replace('webp', 'png'),
+    prefix + 'A'.repeat(40004), corrupt(0, 1), corrupt(4, 1), corrupt(12, 0), corrupt(16, 3), corrupt(20, 1),
+    corrupt(23, 0), corrupt(26, 0), corrupt(28, 641)]) {
+    assert.throws(() => publicPost({ ...post, preview: value }))
+    assert.equal((await worker.fetch(write({ ...post, preview: value }, '/preview'), env)).status, 400)
+  }
+  assert.equal((await worker.fetch(write({ ...post, preview }), env)).status, 400)
+  assert.equal((await worker.fetch(write(post, '/preview'), env)).status, 400)
+  assert.equal((await worker.fetch(write('x'.repeat(64000), '/preview'), env)).status, 413)
+  await assert.rejects(makePreview('https://example.com/image.png'))
+  assert.equal(upstream.mock.callCount(), 0)
+})
+
+test('preview publishing checks support before sharing, uses a separate route and requires confirmation', async t => {
+  let supported = false, confirmed = false
+  const mock = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === origin + '/posts/preview') {
+      if (init.method !== 'POST') {
+        assert.equal(init.body, undefined)
+        return supported ? Response.json({ preview: 'webp' }) : new Response(null, { status: 404 })
+      }
+      assert.ok(supported)
+      assert.doesNotMatch(String(init.body), /private/)
+      assert.equal(JSON.parse(String(init.body)).preview, preview)
+      return Response.json({ number: 5, preview: confirmed ? 'webp' : undefined })
+    }
+    assert.equal(new URL(url).searchParams.get('preview'), 'webp')
+    return Response.json({ items: [{ ...post, number: 5, created: issue.created_at, preview }], more: false })
+  })
+  const payload = { ...post, preview }
+  await assert.rejects(sendPost(origin, payload), /尚不支持返图/)
+  assert.equal(mock.mock.callCount(), 1)
+  supported = true
+  await assert.rejects(sendPost(origin, payload), /未能确认/)
+  confirmed = true
+  assert.equal(await sendPost(origin, payload), 5)
+  assert.equal((await listPosts(origin)).items[0].preview, preview)
+  assert.ok(!('preview' in importPost(payload)))
+})
+
+test('preview posts round-trip via Issues; older readers receive only text', async t => {
+  let body = ''
+  const upstream = mockGitHub(t, (_, init) => {
+    if (init.method !== 'POST') return Response.json([{ ...issue, body }, issue])
+    body = JSON.parse(String(init.body)).body
+    return Response.json(issue)
+  })
+  const config = { ...env }
+  const viaGateway = (req: Request) => gateway.fetch(req, { COMMUNITY: { fetch: (r: Request) => worker.fetch(r, config) } })
+  assert.equal((await viaGateway(get('/other'))).status, 404)
+  assert.deepEqual(await (await viaGateway(get('/preview'))).json(), { preview: 'webp' })
+  assert.equal(upstream.mock.callCount(), 0)
+  const result = await viaGateway(write({ ...post, preview }, '/preview'))
+  assert.deepEqual(await result.json(), { number: 4, preview: 'webp' })
+  assert.ok(body.includes(preview))
+  assert.doesNotMatch(body, /private/)
+  const oldFeed = await (await worker.fetch(get(), config)).json()
+  assert.equal(oldFeed.items.length, 2)
+  assert.doesNotMatch(JSON.stringify(oldFeed), /preview/)
+  const feed = await (await worker.fetch(get('?preview=webp'), config)).json()
+  assert.equal(feed.items[0].preview, preview)
+  assert.equal(feed.items[1].preview, undefined)
 })
 
 test('public projection and fresh imports exclude private fields', () => {

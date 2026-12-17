@@ -1,16 +1,57 @@
 import { CATEGORIES, type Category } from '../src/lib/types.ts'
 
-export interface Post {
-  nickname: string
+export interface PublicGroup {
   name: string
-  category: Category
   tags: { en: string; weight: number; section?: string }[]
   negative: string
+}
+export interface GenerationParams {
+  model?: string
+  sampler?: string
+  steps?: number
+  cfg?: number
+  width?: number
+  height?: number
+  seed?: string
+}
+export interface Post extends PublicGroup {
+  nickname: string
+  category: Category
+  preview?: string
+  extras?: string[]
+  params?: GenerationParams
+  firstName?: string
+  bundle?: PublicGroup[]
 }
 export interface Entry extends Post { number: number; created: string }
 export interface Feed { items: Entry[]; more: boolean }
 export const pageSize = 10
 export const maxBytes = 48000
+// Leave room for the JSON fence within GitHub's 65,536-character Issue body.
+export const maxWithPreview = 64000
+export const maxSide = 640
+export const previewPrefix = 'data:image/webp;base64,'
+export const previewBytes = 30000
+
+// Only allow a simple, opaque lossy WebP with one displayed VP8 keyframe.
+// Reject extended containers (metadata, animation, alpha), extra chunks and padding data.
+export function validatePreview(value: unknown): string {
+  const invalid = () => Error('返图必须是经压缩的单张 WebP（最长边 640 像素，最多 30 KB）')
+  if (typeof value !== 'string' || !value.startsWith(previewPrefix) || value.length > previewPrefix.length + previewBytes / 3 * 4) throw invalid()
+  const encoded = value.slice(previewPrefix.length)
+  let raw: string
+  try { raw = atob(encoded) } catch { throw invalid() }
+  if (raw.length < 32 || btoa(raw) !== encoded || !raw.startsWith('RIFF') || raw.slice(8, 16) !== 'WEBPVP8 ') throw invalid()
+  const view = new DataView(Uint8Array.from(raw, c => c.charCodeAt(0)).buffer)
+  const size = view.getUint32(16, true)
+  const firstPartition = (view.getUint32(20, true) & 0xffffff) >>> 5
+  const w = view.getUint16(26, true), h = view.getUint16(28, true)
+  if (view.getUint32(4, true) !== raw.length - 8 || size + 20 + (size & 1) !== raw.length ||
+      ((size & 1) && raw.charCodeAt(raw.length - 1) !== 0) || (view.getUint8(20) & 0x19) !== 0x10 ||
+      !firstPartition || firstPartition + 10 >= size || raw.slice(23, 26) !== '\x9d\x01\x2a' ||
+      !w || !h || w > maxSide || h > maxSide) throw invalid()
+  return value
+}
 
 function record(v: unknown): Record<string, unknown> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw Error('无效的社区数据')
@@ -29,23 +70,72 @@ export function rating(value: unknown): Category {
   return value as Category
 }
 
-// Rebuild each level on both sides of the network. Never serialize a local set directly.
-export function publicPost(input: unknown): Post {
+function publicGroup(input: unknown): PublicGroup {
   const v = record(input)
   if (!Array.isArray(v.tags) || !v.tags.length || v.tags.length > 600) throw Error('每组需有 1–600 个提示词')
-  const nickname = text(v.nickname, 24, '匿名昵称')
-  if (!/^[\p{L}\p{N}_ -]+$/u.test(nickname)) throw Error('昵称只允许文字、数字、空格、下划线和短横线')
-  const post = {
-    nickname, name: text(v.name, 80, '标题'), category: rating(v.category),
-    tags: v.tags.map(value => {
+  return {
+    name: text(v.name, 80, '标题'),
+    tags: Array.from(v.tags, value => {
       const t = record(value)
       const weight = t.weight
       if (typeof weight !== 'number' || !(weight > 0 && weight <= 3)) throw Error('提示词权重应大于 0 且不超过 3')
-      return { en: text(t.en, 8000, '提示词'), weight, section: t.section ? text(t.section, 80, '分段名') : undefined }
+      return { en: text(t.en, 8000, '提示词'), weight, section: t.section === undefined || t.section === '' ? undefined : text(t.section, 80, '分段名') }
     }),
     negative: text(v.negative, 8000, '负面词', false),
   }
-  if (new TextEncoder().encode(JSON.stringify(post)).length > maxBytes) throw Error('内容过长，请精简后再发布')
+}
+
+function publicParams(input: unknown): GenerationParams {
+  const v = record(input)
+  const params: GenerationParams = {}
+  if (v.model !== undefined) params.model = text(v.model, 120, '模型名')
+  if (v.sampler !== undefined) params.sampler = text(v.sampler, 80, '采样器')
+  if (v.seed !== undefined) {
+    if (typeof v.seed !== 'string' || !/^-?\d{1,20}$/.test(v.seed)) throw Error('种子应为最多 20 位的整数')
+    params.seed = v.seed
+  }
+  for (const key of ['steps', 'width', 'height'] as const) {
+    const value = v[key], limit = key === 'steps' ? 1000 : 65536
+    if (value === undefined) continue
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > limit) throw Error(`${key} 应为 1–${limit} 的整数`)
+    params[key] = value
+  }
+  if (v.cfg !== undefined) {
+    if (typeof v.cfg !== 'number' || !Number.isFinite(v.cfg) || v.cfg < 0 || v.cfg > 100) throw Error('CFG 应为 0–100 的数字')
+    params.cfg = v.cfg
+  }
+  if (!Object.keys(params).length) throw Error('请填写生成参数')
+  return params
+}
+
+export function isRichPost(post: Post): boolean {
+  return post.extras !== undefined || post.params !== undefined || post.bundle !== undefined || post.firstName !== undefined
+}
+
+// Rebuild each level on both sides of the network. Never serialize a local set directly.
+export function publicPost(input: unknown): Post {
+  const v = record(input)
+  const nickname = text(v.nickname, 24, '匿名昵称')
+  if (!/^[\p{L}\p{N}_ -]+$/u.test(nickname)) throw Error('昵称只允许文字、数字、空格、下划线和短横线')
+  const post: Post = { nickname, ...publicGroup(v), category: rating(v.category) }
+  if (v.params !== undefined) post.params = publicParams(v.params)
+  if (v.bundle !== undefined || v.firstName !== undefined) {
+    if (!Array.isArray(v.bundle) || !v.bundle.length || v.bundle.length > 11) throw Error('合集需有 2–12 组提示词')
+    post.firstName = text(v.firstName, 80, '首组标题')
+    post.bundle = Array.from(v.bundle, publicGroup)
+  }
+  const encoder = new TextEncoder()
+  // Keep legacy plain-text and single-preview submissions within old workers' text limit.
+  if (!isRichPost(post) && v.extras === undefined) {
+    if (encoder.encode(JSON.stringify(post)).length > maxBytes) throw Error('内容过长，请精简后再发布')
+    if (v.preview === undefined) return post
+  }
+  if (v.preview !== undefined) post.preview = validatePreview(v.preview)
+  if (v.extras !== undefined) {
+    if (!post.preview || !Array.isArray(v.extras) || !v.extras.length || v.extras.length > 3) throw Error('请先选择封面，返图合计最多 4 张')
+    post.extras = Array.from(v.extras, validatePreview)
+  }
+  if (encoder.encode(JSON.stringify(post)).length > maxWithPreview) throw Error('图文合计超过 64 KB，请精简内容或移除返图')
   return post
 }
 

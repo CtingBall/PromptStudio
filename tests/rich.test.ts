@@ -1,0 +1,104 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { isRichPost, maxWithPreview, previewPrefix, publicPost } from '../community/protocol.ts'
+import { importPost, listPosts, makePreview, sendPost } from '../src/lib/community.ts'
+
+const origin = 'https://worker.example'
+const preview = previewPrefix + 'UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoCAAIAAUAmJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAA='
+const group = { name: '夜色', tags: [{ en: 'moon', weight: 1, id: 'private' }], negative: 'day', shots: ['private'] }
+const post = { ...group, nickname: '画师', category: 'SAFE' as const }
+const params = { model: 'Model', sampler: 'Euler', steps: 25, cfg: 4.5, width: 1024, height: 768, seed: '18446744073709551615' }
+const rich = { ...post, name: '合集', firstName: '月光', bundle: [group], preview, extras: [preview], params }
+
+test('rich projection preserves large seeds and group order, excluding local and nested fields', () => {
+  const clean = publicPost({ ...rich, params: { ...params, token: 'private' }, bundle: [{ ...group, bundle: ['private'] }, { ...group, name: '清晨' }] })
+  assert.deepEqual(clean.params, params)
+  assert.deepEqual(clean.bundle?.map(g => g.name), ['夜色', '清晨'])
+  assert.doesNotMatch(JSON.stringify(clean), /private/)
+  assert.deepEqual(publicPost(clean), clean)
+  assert.equal(importPost(clean).name, '月光')
+  assert.equal(isRichPost(post), false)
+  assert.equal(isRichPost({ ...post, preview }), false)
+  for (const fields of [{ params }, { preview, extras: Array(3).fill(preview) }, { firstName: 'A', bundle: Array(11).fill(group) }]) {
+    assert.equal(isRichPost(publicPost({ ...post, ...fields })), true)
+  }
+})
+
+test('reject invalid parameters, orphaned fields, malformed images and invalid nested groups', () => {
+  for (const params of [null, [], {}, { model: ' ' }, { sampler: 'x'.repeat(81) }, { seed: 42 }, { seed: '1e3' },
+    { seed: '1'.repeat(21) }, { steps: 0 }, { steps: 1001 }, { width: 2.5 }, { height: 65537 }, { cfg: NaN }, { cfg: 101 }, { cfg: '3' }]) {
+    assert.throws(() => publicPost({ ...post, params }))
+  }
+  for (const patch of [{ preview: undefined }, { extras: [] }, { extras: Array(4).fill(preview) }, { extras: [preview, 'https://example.com'] },
+    { firstName: '' }, { firstName: undefined }, { bundle: undefined }, { bundle: [] }, { bundle: Array(12).fill(group) },
+    { bundle: [{ ...group, tags: [] }] }, { bundle: [{ ...group, negative: null }] }, { bundle: [{ ...group, tags: [{ en: 'x', weight: 9 }] }] }]) {
+    assert.throws(() => publicPost({ ...rich, ...patch }))
+  }
+})
+
+test('rich post size counts UTF-8 JSON bytes including every group and preview', () => {
+  const payload = { ...rich, tags: Array(8).fill({ en: '月'.repeat(2500), weight: 1 }), negative: '' }
+  const room = maxWithPreview - Buffer.byteLength(JSON.stringify(publicPost(payload)))
+  payload.negative = 'a'.repeat(room)
+  assert.equal(Buffer.byteLength(JSON.stringify(publicPost(payload))), 64000)
+  assert.throws(() => publicPost({ ...payload, negative: payload.negative + 'a' }), /64 KB/)
+})
+
+test('preview compression enforces the binary budget before base64 encoding', async () => {
+  const bytes = Buffer.from(preview.slice(previewPrefix.length), 'base64')
+  const canvas = {
+    getContext: () => ({ fillRect() {}, drawImage() {} }),
+    toBlob: (callback: (blob: Blob) => void) => callback(new Blob([bytes], { type: 'image/webp' })),
+  }
+  const previous = ['Image', 'document'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
+  Object.assign(globalThis, {
+    Image: class { naturalWidth = 2; naturalHeight = 2; async decode() {} },
+    document: { createElement: () => canvas },
+  })
+  try {
+    assert.equal(await makePreview(preview, bytes.length), preview)
+    await assert.rejects(makePreview(preview, bytes.length - 1), /压缩/)
+    await assert.rejects(makePreview(preview, NaN), /空间不足/)
+  } finally {
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  }
+})
+
+test('rich publication probes without a body, never downgrades and requires explicit confirmation', async t => {
+  let support = false, confirmed = false, writes = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, origin + '/posts/rich')
+    assert.equal(init.credentials, 'omit')
+    if (init.method === 'GET') {
+      assert.equal(init.body, undefined)
+      return Response.json(support ? { rich: true } : { preview: 'webp' })
+    }
+    assert.equal(init.method, 'POST')
+    assert.equal(init.body, JSON.stringify(publicPost(rich)))
+    writes++
+    return Response.json({ number: 5, rich: confirmed })
+  })
+  await assert.rejects(sendPost(origin, rich), /尚不支持/)
+  assert.equal(writes, 0)
+  support = true
+  await assert.rejects(sendPost(origin, rich), /未能确认/)
+  confirmed = true
+  assert.equal(await sendPost(origin, rich), 5)
+  assert.equal(writes, 2)
+})
+
+test('list requests both capabilities and accepts mixed legacy and rich entries', async t => {
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const query = new URL(url).searchParams
+    assert.equal(query.get('preview'), 'webp')
+    assert.equal(query.get('rich'), '1')
+    return Response.json({ items: [post, rich].map((item, i) => ({ ...item, number: i + 1, created: '2026-01-01' })), more: false })
+  })
+  const { items } = await listPosts(origin)
+  assert.deepEqual(items.map(isRichPost), [false, true])
+  assert.deepEqual(items[1].extras, [preview])
+  assert.deepEqual(items[1].params, params)
+})

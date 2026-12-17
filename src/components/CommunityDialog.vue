@@ -1,176 +1,413 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/types'
 import { doc } from '../lib/store'
-import { communityKey } from '../lib/community'
-import { anonymousName, communityOrigin, importPost, listPosts, positive, publicPost, sendPost, type Feed, type Post } from '../lib/community'
+import { communityKey, communityOrigin, importPost, listPosts, positive, type Feed } from '../lib/community'
+import { defaults, discover, pack, unpack, albumView, assignWork, shelfStore, workId, type Work, type Album } from '../lib/discover'
+import { folio } from '../lib/folio'
+import CommunityPublish from './CommunityPublish.vue'
+import PublishBundle from './PublishBundle.vue'
+import ModerationPanel from './ModerationPanel.vue'
+import { members, parameters } from '../lib/discover'
+const moderation = ref<number>()
+const publishingBundle = ref(false)
+function switchForm() {
+  if (!leave()) return
+  dirty.value = false
+  publishingBundle.value = !publishingBundle.value
+}
 
-const props = defineProps<{ current?: PromptSet }>()
+defineProps<{ current?: PromptSet }>()
 const emit = defineEmits<{ close: []; select: [id: string]; toast: [msg: string] }>()
 const storageKey = 'ps-community-origin'
 const official = 'https://ctingball-promptstudio.pages.dev'
-const endpoint = ref(localStorage.getItem(storageKey) || import.meta.env.VITE_COMMUNITY_URL || official)
+const endpoint = ref<string>(localStorage.getItem(storageKey) || import.meta.env.VITE_COMMUNITY_URL || official)
 const address = ref(endpoint.value)
-const writing = ref(false)
+const dialog = ref<HTMLDialogElement>()
+const scroll = ref<HTMLElement>()
+const back = ref<HTMLButtonElement>()
+const tabs = ['发现', '主题合集', '我的收藏', '发布当前组', '连接设置'] as const
+type Tab = typeof tabs[number]
+const tab = ref<Tab>('发现')
+const home = computed(() => tab.value === '发现')
+const series = [...new Set(folio.map(p => p.collection))].map(name => ({ name, works: folio.filter(p => p.collection === name) }))
+const album = ref('')
+const filters = ref(defaults())
+const search = ref('')
+const dense = ref(false)
 const busy = ref(false)
+const dirty = ref(false)
+const loading = ref(false)
 const error = ref('')
-const category = ref<Category>('SAFE')
-const query = ref('')
-const page = ref(1)
-const feed = ref<Feed>()
-const nickname = ref(anonymousName())
-const title = ref(props.current?.name || '')
-const level = ref<Category>(props.current?.category || 'SAFE')
-const confirmed = ref(false)
-const published = ref<number>()
-const preview = computed(() => {
-  try {
-    return { post: publicPost({ nickname: nickname.value, name: title.value, category: level.value,
-      tags: props.current?.tags, negative: props.current?.negative }) }
-  } catch (e) { return { error: (e as Error).message } }
+const connectionError = ref('')
+const page = ref(0)
+const feed = ref<Feed>({ items: [], more: false })
+const shelf = ref<Work[]>([])
+const shelfKey = computed(() => 'ps-shelf:' + endpoint.value)
+const saved = computed(() => new Set(shelf.value.map(workId)))
+const toast = ref('')
+let timer: ReturnType<typeof setTimeout>
+function notify(message: string) {
+  clearTimeout(timer)
+  toast.value = message
+  timer = setTimeout(() => toast.value = '', 2900)
+}
+const shelfReady = ref(false)
+const albums = ref<Album[]>([])
+const folder = ref('')
+const personal = computed(() => {
+  const index = new Map(shelf.value.map(p => [workId(p),p]))
+  return albums.value.map(a => albumView(a,index,filters.value.category))
 })
-watch([preview, endpoint], () => { confirmed.value = false; published.value = undefined })
-watch(writing, () => { error.value = ''; confirmed.value = false })
-watch(query, () => { feed.value = undefined; page.value = 1 })
-
-async function load(target = 1) {
-  if (!endpoint.value || busy.value) return
-  busy.value = true
-  error.value = ''
-  feed.value = undefined
-  page.value = target
-  try { feed.value = await listPosts(endpoint.value, category.value, query.value, target) }
-  catch (e) { error.value = (e as Error).message }
-  finally { busy.value = false }
+const active = computed(() => personal.value.find(a => a.id === folder.value))
+const editor = ref<HTMLDialogElement>()
+const editing = ref<'新建合集'|'重命名'|'整理到合集'>('新建合集')
+const name = ref('')
+const choices = ref<string[]>([])
+const hint = ref('')
+function edit(mode: typeof editing.value) {
+  editing.value = mode
+  name.value = mode === '重命名' ? active.value?.name || '' : ''
+  choices.value = albums.value.filter(a => selected.value && a.ids.includes(workId(selected.value))).map(a => a.id)
+  hint.value = ''
+  editor.value?.showModal()
 }
-onMounted(() => load())
-function connect() {
+async function restore() {
+  const key = shelfKey.value
+  shelfReady.value = false
+  shelf.value = []
+  albums.value = []
   try {
-    const origin = communityOrigin(address.value.trim())
+    const raw = await shelfStore(key)
+    if (key !== shelfKey.value) return
+    const data = unpack(raw, folio)
+    shelf.value = data.items
+    albums.value = data.albums
+    shelfReady.value = true
+  }
+  catch { notify('无法读取本地收藏') }
+}
+async function commit(items: Work[], groups: Album[], message: string) {
+  if (!shelfReady.value) return false
+  const key = shelfKey.value
+  shelfReady.value = false
+  try {
+    await shelfStore(key, pack(items,groups))
+    if (key !== shelfKey.value) return false
+    shelf.value = items
+    albums.value = groups
+    notify(message)
+    return true
+  } catch { hint.value = '保存失败，请检查本机存储空间'; notify(hint.value); return false }
+  finally { if (key === shelfKey.value) shelfReady.value = true }
+}
+async function toggle(p: Work) {
+  const id = workId(p)
+  if (!saved.value.has(id)) return commit([p,...shelf.value], albums.value, '已收藏到本机')
+  const count = albums.value.filter(a => a.ids.includes(id)).length
+  if (count && !confirm(`取消收藏也会从 ${count} 个合集中移除这组作品。继续吗？`)) return
+  if (await commit(shelf.value.filter(v => workId(v) !== id), assignWork(albums.value,id,[]), '已取消收藏')) {
+    if (tab.value === '我的收藏' && selected.value && workId(selected.value) === id) close()
+  }
+}
+async function submitAlbum() {
+  const title = name.value.trim()
+  const rename = editing.value === '重命名'
+  const organize = editing.value === '整理到合集'
+  if (!title && !organize) { hint.value='请输入合集名'; return }
+  if (title && albums.value.some(a => (!rename || a.id !== folder.value) && a.name.toLowerCase() === title.toLowerCase())) {
+    hint.value='已有同名合集'; return
+  }
+  const id = rename ? folder.value : crypto.randomUUID()
+  let groups = albums.value.slice()
+  let items = shelf.value
+  if (rename) groups = groups.map(a => a.id === id ? {...a,name:title} : a)
+  else if (title) groups.unshift({ id, name:title, ids:[] })
+  if (organize && selected.value) {
+    const key = workId(selected.value)
+    const destinations = title ? [...choices.value,id] : choices.value
+    groups = assignWork(groups,key,destinations)
+    if (!saved.value.has(key)) items = [selected.value,...items]
+  }
+  if (await commit(items,groups,organize ? '已保存到我的收藏' : '合集已保存')) {
+    editor.value?.close()
+    if (!organize) folder.value=id
+    else if (position.value < 0) close()
+  }
+}
+async function removeAlbum() {
+  if (confirm('只删除合集，保留所有收藏作品。继续吗？') && await commit(shelf.value,albums.value.filter(a=>a.id!==folder.value),'合集已删除')) folder.value=''
+}
+function cover(p: Work) {
+  const id = workId(p)
+  return commit(shelf.value, albums.value.map(a => a.id === folder.value ? {...a,ids:[id,...a.ids.filter(k=>k!==id)]} : a),'已设为当前分级封面')
+}
+const works = computed(() => {
+  const f = filters.value
+  if (tab.value === '我的收藏') return discover(active.value?.items ?? shelf.value, f)
+  if (tab.value === '主题合集') return discover(folio.filter(p => !album.value || p.collection === album.value), f)
+  // GitHub handles the full text search for remote posts; only apply facets locally.
+  const local = discover(folio, f)
+  const posts = discover(feed.value.items, { ...f, query: '' })
+  const mixed: Work[] = []
+  for (let i = 0; i < Math.max(local.length, posts.length); i++) {
+    if (posts[i]) mixed.push(posts[i])
+    if (local[i]) mixed.push(local[i])
+  }
+  return discover(mixed, { ...f, query: '' })
+})
+function excerpt(p: Work) {
+  const subject = p.tags.filter(t => !/^(masterpiece|best quality|ultra[- ]detailed|high quality|8k|4k)$/i.test(t.en))
+  return (subject.length ? subject : p.tags).slice(0,3).map(t => t.en).join(' / ')
+}
+const hero = computed(() => home.value && filters.value.category === 'SAFE' && !filters.value.query && !filters.value.format && !filters.value.negative && !filters.value.weighted)
+let sequence = 0
+async function load(more = false) {
+  const request = ++sequence
+  const target = more ? page.value + 1 : 1
+  if (!more) { feed.value = { items: [], more: false }; page.value = 0 }
+  loading.value = true
+  error.value = ''
+  try {
+    const res = await listPosts(endpoint.value, filters.value.category, filters.value.query, target)
+    if (request !== sequence) return
+    const known = new Set(feed.value.items.map(workId))
+    feed.value = { items: [...feed.value.items, ...res.items.filter(p => !known.has(workId(p)))], more: res.more }
+    page.value = target
+  } catch (e) { if (request === sequence) error.value = (e as Error).message }
+  finally { if (request === sequence) loading.value = false }
+}
+function runSearch() {
+  filters.value.query = search.value.trim()
+  if (home.value) load()
+  scroll.value?.scrollTo(0,0)
+}
+function reset() {
+  filters.value = defaults()
+  search.value = album.value = ''
+  runSearch()
+}
+function leave() { return !busy.value && (!dirty.value || window.confirm('离开将丢弃本次投稿草稿，确定离开吗？')) }
+function go(t: Tab, collection = '') {
+  if (!leave()) return
+  dirty.value = false
+  sequence++
+  loading.value = false
+  tab.value = t
+  publishingBundle.value = false
+  folder.value = ''
+  connectionError.value = ''
+  address.value = endpoint.value
+  reset()
+  album.value = collection
+  nextTick(() => dialog.value?.focus())
+}
+function connect(url: string) {
+  try {
+    const origin = communityOrigin(url.trim())
     localStorage.setItem(storageKey, origin)
-    endpoint.value = address.value = origin
-    category.value = 'SAFE'
-    query.value = ''
-    writing.value = false
-    load()
-  } catch (e) { error.value = (e as Error).message }
+    endpoint.value = origin
+    restore()
+    go('发现')
+  } catch (e) { connectionError.value = (e as Error).message }
 }
-async function publish() {
-  if (!confirmed.value || !preview.value.post || busy.value || published.value) return
-  busy.value = true
-  error.value = ''
-  try {
-    published.value = await sendPost(endpoint.value, preview.value.post)
-    emit('toast', `已发布到社区 #${published.value}`)
-  } catch (e) { error.value = `${(e as Error).message}。结果不确定时请先刷新社区，避免重复发布。` }
-  finally { busy.value = false; confirmed.value = false }
+function published(number: number, category: Category) {
+  go('发现')
+  if (category !== 'SAFE') { filters.value.category = category; load() }
+  notify(`已发布 #${number}，搜索索引可能稍有延迟`)
+}
+const selected = ref<Work>()
+const frame = ref(0)
+const part = ref(0)
+const pictures = computed(() => selected.value?.preview ? [selected.value.preview,...selected.value.extras ?? []] : [selected.value?.art])
+const groups = computed(() => selected.value ? members(selected.value) : [])
+const group = computed(() => groups.value[part.value])
+const specs = computed(() => selected.value ? parameters(selected.value) : [])
+function slide(step:number) {
+  frame.value = (frame.value + step + pictures.value.length) % pictures.value.length
+}
+const zoom = ref(false)
+const raw = ref(false)
+const position = computed(() => works.value.findIndex(p => selected.value && workId(p) === workId(selected.value)))
+let returnTo: HTMLElement | null
+function open(p: Work) {
+  if (!selected.value) returnTo = document.activeElement as HTMLElement
+  selected.value = p
+  frame.value = part.value = 0
+  nextTick(() => back.value?.focus())
+}
+function move(step: number) {
+  const p = works.value[position.value + step]
+  if (p) open(p)
+}
+function close() {
+  if (zoom.value) zoom.value = false
+  else if (selected.value) {
+    selected.value = undefined
+    nextTick(() => (returnTo?.isConnected ? returnTo : dialog.value)?.focus({ preventScroll: true }))
+  } else if (leave()) emit('close')
+}
+function key(e: KeyboardEvent) {
+  if (!selected.value || editor.value?.open || e.altKey || e.ctrlKey || e.metaKey || e.target instanceof HTMLSelectElement) return
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    e.preventDefault()
+    const step = e.key === 'ArrowLeft' ? -1 : 1
+    if (pictures.value.length > 1) slide(step)
+    else if (!zoom.value) move(step)
+  }
 }
 async function copy(text: string) {
-  try { await navigator.clipboard.writeText(text); emit('toast', '已复制') }
-  catch { emit('toast', '请手动选中文字复制') }
+  try { await navigator.clipboard.writeText(text); notify('已复制到剪贴板') }
+  catch { notify('复制失败，请选中文字手动复制') }
 }
-function take(post: Post) {
+const resultGroups = computed(() => works.value.flatMap(members))
+function batch(items: Work[]) {
+  const known = new Set(doc.sets.filter(s => !s.regions?.length && !s.chars?.length).map(communityKey))
+  const additions = items.map(importPost).filter(s => {
+    const key = communityKey(s)
+    if (known.has(key)) return false
+    known.add(key)
+    return true
+  })
+  if (!additions.length) return notify('当前结果已全部在本地库中')
+  if (!confirm(`导入 ${additions.length} 组提示词（含所选合集全部内容）？跳过 ${items.length-additions.length} 组重复项，不含图片和生成参数。`)) return
+  doc.sets.unshift(...additions)
+  notify(`已导入 ${additions.length} 组提示词`)
+}
+function take(post: Work) {
   const set = importPost(post)
-  const key = communityKey(set)
-  const existing = doc.sets.find(s => !s.regions?.length && !s.chars?.length && communityKey(s) === key)
+  const id = communityKey(set)
+  const existing = doc.sets.find(s => !s.regions?.length && !s.chars?.length && communityKey(s) === id)
   if (!existing) doc.sets.unshift(set)
   emit('select', existing?.id ?? set.id)
   emit('toast', existing ? '已打开本地相同提示词' : '已导入社区提示词')
   emit('close')
 }
+watch(filters, () => scroll.value?.scrollTo(0,0), { deep: true })
+onMounted(() => { dialog.value?.showModal(); restore(); load() })
+onUnmounted(() => { clearTimeout(timer); sequence++ })
 </script>
 
 <template>
-  <div class="modal-mask" @keydown.esc.stop="!busy && emit('close')">
-    <section class="modal community" role="dialog" aria-modal="true" aria-label="匿名社区">
-      <header class="row">
-        <h3>匿名社区</h3>
-        <div class="btn-group">
-          <button :class="{ on: !writing }" :disabled="busy" @click="writing = false; load()">发现</button>
-          <button :class="{ on: writing }" :disabled="busy" @click="writing = true">发布当前组</button>
-        </div>
+  <dialog ref="dialog" class="museum" aria-label="公共区" @cancel.prevent="close" @keydown.stop="key">
+    <div class="shell" :inert="!!selected">
+      <div class="mast flexline">
+        <img src="/art/avatar-sm.webp" alt="" /><strong>公共区</strong>
+        <nav class="flexline"><button v-for="t in tabs.slice(0,3)" :key="t" :aria-pressed="tab === t" :disabled="busy" @click="go(t)">{{ t }}</button></nav>
         <span class="spacer" />
-        <button class="ghost" aria-label="关闭" :disabled="busy && writing" @click="emit('close')">✕</button>
-      </header>
-      <details :open="!endpoint">
-        <summary class="muted">{{ endpoint === official ? '官方公共区 · 连接设置' : endpoint }}</summary>
-        <p>请只连接可信的社区 Worker。服务方能看到 IP 和搜索词，发布内容会公开到 GitHub。无需个人令牌。</p>
-        <form class="row" @submit.prevent="connect">
-          <input v-model="address" placeholder="https://….workers.dev" aria-label="社区地址" :disabled="busy" />
-          <button :disabled="busy">保存并连接</button>
-          <button v-if="endpoint !== official" type="button" :disabled="busy" @click="address = official; connect()">恢复官方地址</button>
-        </form>
-      </details>
-      <p v-if="error" role="alert">{{ error }}</p>
-      <template v-if="!writing">
-        <form class="row" @submit.prevent="load()">
-          <select v-model="category" aria-label="分级筛选" :disabled="busy" @change="load()">
-            <option v-for="c in CATEGORIES" :key="c" :value="c">{{ RATING_LABEL[c] }}</option>
-          </select>
-          <input v-model="query" type="search" maxlength="64" placeholder="搜索标题、昵称或提示词" :disabled="busy" />
-          <button :disabled="busy || !endpoint">{{ query ? '搜索' : '刷新' }}</button>
-        </form>
-        <p v-if="busy" role="status">正在读取社区…</p>
-        <p v-else-if="feed && !feed.items.length" class="muted">本页暂无匹配的分享。新帖可能需要一些时间才能被搜索到。</p>
-        <div class="stream">
-          <article v-for="item in feed?.items" :key="item.number">
-            <strong>{{ item.name }}</strong>
-            <div class="muted">#{{ item.number }} · {{ item.nickname }} · {{ RATING_LABEL[item.category] }} · {{ new Date(item.created).toLocaleDateString() }}</div>
-            <pre>{{ positive(item) }}</pre>
-            <pre v-if="item.negative">负面：{{ item.negative }}</pre>
-            <div class="row">
-              <button @click="copy(positive(item))">复制正面词</button>
-              <button v-if="item.negative" @click="copy(item.negative)">复制负面词</button>
-              <span class="spacer" />
-              <button class="primary" @click="take(item)">导入到本地</button>
-            </div>
-          </article>
-        </div>
-        <footer v-if="endpoint" class="row">
-          <button :disabled="busy || page <= 1" @click="load(page - 1)">上一页</button>
-          第 {{ page }} 页
-          <button :disabled="busy || !feed?.more" @click="load(page + 1)">下一页</button>
-        </footer>
-      </template>
-      <p v-else-if="!current">请先在本地选择一组提示词。</p>
-      <template v-else>
-        <div class="row">
-          <input v-model="nickname" maxlength="24" placeholder="匿名昵称" aria-label="匿名昵称" :disabled="busy" />
-          <button :disabled="busy" @click="nickname = anonymousName()">随机昵称</button>
-          <select v-model="level" aria-label="发布分级" :disabled="busy">
-            <option v-for="c in CATEGORIES" :key="c" :value="c">{{ RATING_LABEL[c] }}</option>
-          </select>
-        </div>
-        <input v-model="title" maxlength="80" placeholder="公开标题" aria-label="公开标题" :disabled="busy" />
-        <p v-if="preview.error" role="alert">{{ preview.error }}</p>
-        <article v-if="preview.post" class="stream">
-          <strong>公开预览 · {{ preview.post.name }}</strong>
-          <div class="muted">{{ preview.post.nickname }} · {{ RATING_LABEL[level] }}</div>
-          <pre>{{ positive(preview.post) }}</pre>
-          <pre v-if="preview.post.negative">负面：{{ preview.post.negative }}</pre>
-          <details><summary>查看实际发送的全部字段</summary><pre>{{ JSON.stringify(preview.post, null, 2) }}</pre></details>
-        </article>
-        <p class="muted">只发送昵称、标题、分级、提示词（含权重与分段名）和负面词。不发送图片、翻译、备注、目录、历史或设置。昵称不代表已验证身份。</p>
-        <p v-if="published" role="status">已发布 #{{ published }}，可在「发现」中选择对应分级刷新。</p>
-        <template v-else>
-          <label><input v-model="confirmed" type="checkbox" :disabled="busy || !preview.post || !endpoint" /> 我已核对分级和敏感信息，同意通过 {{ endpoint || '社区服务' }} 公开发布到 GitHub Issues，无法自行撤回。</label>
-          <button class="primary" :disabled="!confirmed || busy || !endpoint || !preview.post" @click="publish">{{ busy ? '发布中…' : '确认公开发布' }}</button>
+        <button class="plain" :disabled="busy" title="连接设置" aria-label="连接设置" @click="go('连接设置')">
+          <svg viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></svg>
+        </button>
+        <button class="primary" :disabled="busy" @click="tab === '发布当前组' ? go('发现') : go('发布当前组')">{{ tab === '发布当前组' ? '返回发现' : '＋ 发布作品' }}</button>
+        <button class="plain" aria-label="关闭公共区" :disabled="busy" @click="close">✕</button>
+      </div>
+      <div ref="scroll" class="stage">
+        <template v-if="tab === '发布当前组'">
+          <div class="modes flexline"><button :aria-pressed="!publishingBundle" :disabled="busy" @click="publishingBundle && switchForm()">单组作品</button><button :aria-pressed="publishingBundle" :disabled="busy" @click="!publishingBundle && switchForm()">公开合集</button></div>
+          <component :is="publishingBundle ? PublishBundle : CommunityPublish" :current="current" :endpoint="endpoint" @busy="busy = $event" @dirty="dirty = $event" @published="published" />
         </template>
-      </template>
-    </section>
-  </div>
+        <form v-else-if="tab === '连接设置'" class="config" @submit.prevent="connect(address)">
+          <h2>连接设置</h2><p>仅连接可信的社区服务。服务方可看到 IP 和搜索词，投稿会公开至 GitHub。切换地址后，本机收藏按站点独立显示。</p>
+          <input v-model="address" aria-label="社区地址" placeholder="https://…" />
+          <p role="alert">{{ connectionError }}</p><button class="primary">保存并连接</button> <button type="button" @click="connect(official)">恢复官方</button>
+          <hr/><button type="button" @click="moderation=0">内容审核 · 管理员</button>
+        </form>
+        <template v-else>
+          <div v-if="hero" class="triptych">
+            <button v-for="(s,i) in series" :key="s.name" @click="go('主题合集', s.name)">
+              <img :src="s.works[0].art" alt="" />
+              <span class="caption"><small>VOL. 0{{ i+1 }}　/　插画合集</small><b>{{ s.name }}</b><span v-if="!i">{{ s.works.map(p => p.name).join('　·　') }}</span></span>
+              <span class="launch">↗</span>
+            </button>
+          </div>
+          <div v-if="!home" class="intro">
+            <h2>{{ tab }}</h2>
+            <div v-if="tab === '主题合集'" class="flexline wrap"><button :aria-pressed="!album" @click="album=''">全部系列</button><button v-for="s in series" :key="s.name" :aria-pressed="album === s.name" @click="album=s.name">{{ s.name }} · {{ s.works.length }}</button></div>
+            <template v-else>
+              <div class="albums">
+                <button :aria-pressed="!folder" @click="folder=''">♥　全部收藏</button>
+                <button v-for="a in personal" :key="a.id" :aria-pressed="folder===a.id" @click="folder=a.id">
+                  <img v-if="a.cover" :src="a.cover" alt=""/><span v-else>▤</span><b>{{ a.name }}</b><small>{{ a.items.length }} 组</small>
+                </button>
+                <button :disabled="!shelfReady" @click="edit('新建合集')">＋ 新建合集</button>
+              </div>
+              <div class="flexline wrap muted">仅本机 · 封面与数量按分级显示 · 在作品详情中整理合集
+                <template v-if="active"><button class="plain" @click="edit('重命名')">重命名</button><button class="plain danger" @click="removeAlbum">删除合集</button></template>
+              </div>
+            </template>
+          </div>
+          <form class="tools flexline wrap" @submit.prevent="runSearch">
+            <strong v-if="home">灵感画廊</strong>
+            <select v-if="tab !== '主题合集'" v-model="filters.category" aria-label="分级筛选" @change="runSearch"><option v-for="c in CATEGORIES" :key="c" :value="c">{{ RATING_LABEL[c] }}</option></select>
+            <select v-if="tab !== '主题合集'" v-model="filters.format" aria-label="作品形式"><option value="">全部形式</option><option value="bundle">公开合集</option><option value="multi">多图作品</option><option value="params">含生成参数</option><option value="shot">仅返图</option><option value="art">合集插画</option><option value="text">纯文字</option></select>
+            <button type="button" :aria-pressed="filters.negative" @click="filters.negative = !filters.negative">含负面词</button>
+            <button type="button" :aria-pressed="filters.weighted" @click="filters.weighted = !filters.weighted">含权重</button>
+            <select v-model="filters.order" aria-label="排序"><option value="">默认排序</option><option value="visual">有图优先</option><option value="long">词条从多到少</option><option value="short">词条从少到多</option></select>
+            <div class="find flexline"><input type="search" v-model="search" maxlength="64" placeholder="标题、昵称、提示词…" aria-label="搜索公共区" @input="!search && filters.query && runSearch()" /><button class="plain" aria-label="搜索" title="搜索"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button></div>
+            <button class="plain" type="button" :aria-pressed="dense" title="切换卡片密度" aria-label="紧凑画廊" @click="dense=!dense"><svg viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg></button>
+          </form>
+          <div class="status flexline wrap"><span role="status">{{ loading ? '正在更新…' : `${works.length} 组` }} {{ home ? ` · ${endpoint === official ? '官方公共区' : endpoint} · 已载入 ${feed.items.length} 篇投稿` : '' }}</span>
+            <span v-if="home && feed.more">筛选和排序仅作用于已载入内容</span>
+            <span class="spacer"/><button class="plain" @click="reset">重置筛选</button><button v-if="home" class="plain" :disabled="loading" @click="runSearch">↻ 刷新</button>
+            <button v-else :disabled="!works.length" @click="batch(resultGroups)">导入当前结果 · {{ resultGroups.length }} 组</button>
+          </div>
+          <p v-if="home && error" role="alert">社区暂时不可用：{{ error }} <button @click="load(page > 0)">重试</button></p>
+          <div class="tiles" :class="{ dense }">
+            <article v-for="p in works" :key="workId(p)">
+              <button class="tile" @click="open(p)">
+                <span class="cover">
+                  <img v-if="p.art || p.preview" :src="p.art || p.preview" :alt="p.name" loading="lazy" />
+                  <span v-else class="typecover" :style="{ '--h': ((p.number || 1)*73+115)%360 }"><i>“</i><span>{{ excerpt(p) }}</span></span>
+                  <small>{{ p.bundle ? `公开合集 · ${p.bundle.length+1} 组` : p.art ? p.collection + ' · 插画' : p.extras ? `返图 · ${p.extras.length+1} 张` : p.preview ? '返图' : '纯文字' }}{{ p.params ? ' · 参数' : '' }}</small>
+                </span>
+                <span class="info"><b>{{ p.name }}</b><span>{{ p.nickname }}　·　{{ members(p).reduce((n,m)=>n+m.tags.length,0) }} 词</span></span>
+              </button>
+              <button class="heart" :aria-label="saved.has(workId(p)) ? '取消收藏' : '收藏'" :aria-pressed="saved.has(workId(p))" @click="toggle(p)"><svg viewBox="0 0 24 24"><path d="M12 21 3.5 12C-2 4 8 0 12 6c4-6 14-2 8.5 6Z"/></svg></button>
+            </article>
+          </div>
+          <div v-if="!works.length && !(home && loading)" class="empty"><h2>{{ tab === '我的收藏' && !shelf.length ? '还没有收藏' : '当前条件下没有作品' }}</h2><p>{{ tab === '我的收藏' && !shelf.length ? '点画面右上角的爱心，留下喜欢的提示词。' : '试试其他分级或关键词。新帖可能需要一段时间才能被搜到。' }}</p><button @click="go('发现')">浏览全部全年龄作品</button></div>
+          <div v-if="home && feed.more" class="more"><button :disabled="loading" @click="load(true)">{{ loading ? '载入中…' : '加载更多投稿 ↓' }}</button></div>
+        </template>
+      </div>
+    </div>
+    <div v-if="selected" class="reader" :inert="zoom">
+      <div class="mast flexline"><button ref="back" class="plain" @click="close">← 返回{{ tab }}</button><span class="spacer"/><button :disabled="position <= 0" aria-label="上一组" @click="move(-1)">←</button>{{ position + 1 }} / {{ works.length }}<button :disabled="position+1 >= works.length" aria-label="下一组" @click="move(1)">→</button></div>
+      <div class="spread">
+        <div v-if="selected.preview || selected.art" class="reel">
+          <button class="plate" aria-label="放大预览" @click="zoom=true"><img :src="pictures[frame]" :alt="selected.name"/><small>{{ selected.preview ? '作者返图 · 压缩预览' : '合集插画 · 非模型实测' }}　⤢</small></button>
+          <div v-if="pictures.length>1" class="film flexline"><button aria-label="上一张" @click="slide(-1)">‹</button><button v-for="(src,i) in pictures" :key="i" :aria-pressed="frame===i" @click="frame=i"><img :src="src" :alt="`第 ${i+1} 张`"/></button><button aria-label="下一张" @click="slide(1)">›</button></div>
+        </div>
+        <div v-else class="paper" :key="part"><b>{{ group.name }}</b><p>{{ positive(group) }}</p></div>
+        <div class="notes"><div :key="workId(selected)" class="sheet">
+          <small>{{ selected.collection || '#' + selected.number }}　/　{{ RATING_LABEL[selected.category] }}</small>
+          <h2>{{ selected.name }}</h2><span class="muted">{{ selected.nickname }} {{ selected.created ? ' · ' + new Date(selected.created).toLocaleDateString() : '' }}</span>
+          <p>{{ selected.intro }}</p>
+          <button v-if="selected.number" class="plain" @click="moderation=selected.number">举报</button>
+          <template v-if="specs.length"><strong>生成参数 · 作者填写</strong><dl class="specs"><div v-for="[k,v] in specs" :key="k"><dt>{{ k }}</dt><dd>{{ v }}</dd></div></dl></template>
+          <div v-if="selected.bundle" class="parts flexline wrap"><select v-model="part" aria-label="合集目录"><option v-for="(m,i) in groups" :key="i" :value="i">{{ i+1 }} / {{ groups.length }}　{{ m.name }}</option></select><button @click="batch(groups)">整套导入</button></div>
+          <div class="flexline wrap"><strong>正面词 · {{ group.tags.length }}</strong><span class="spacer"/><button @click="raw=!raw">{{ raw ? '分段' : '原文' }}</button><button @click="copy(positive(group))">复制正面词</button></div>
+          <p v-if="raw">{{ positive(group) }}</p>
+          <div v-else class="tokens"><template v-for="(t,i) in group.tags" :key="i"><b v-if="t.section !== group.tags[i-1]?.section">{{ t.section || '未分段' }}</b><span>{{ t.en }} <em v-if="t.weight !== 1">×{{ t.weight }}</em></span></template></div>
+          <template v-if="group.negative"><div class="flexline"><strong>负面词</strong><span class="spacer"/><button @click="copy(group.negative)">复制负面词</button></div><p>{{ group.negative }}</p></template>
+        </div>
+        <div class="actions flexline wrap"><button :aria-pressed="saved.has(workId(selected))" @click="toggle(selected)">{{ saved.has(workId(selected)) ? '♥ 已收藏' : '♡ 收藏' }}</button><button :disabled="!shelfReady" @click="edit('整理到合集')">整理到合集</button><button v-if="active" :disabled="!shelfReady" @click="cover(selected)">设为封面</button><button class="primary" @click="take(group)">{{ selected.bundle ? '仅导入当前组' : '导入提示词' }}</button></div></div>
+      </div>
+    </div>
+    <div v-if="zoom && selected" class="zoomed"><button aria-label="关闭大图" @click="zoom=false"><img :src="pictures[frame]" :alt="selected.name"/></button><div class="flexline modes"><button v-if="pictures.length>1" @click="slide(-1)">上一张</button>{{ frame+1 }} / {{ pictures.length }}<button v-if="pictures.length>1" @click="slide(1)">下一张</button><button @click="zoom=false">关闭</button></div></div>
+    <ModerationPanel v-if="moderation!==undefined" :endpoint="endpoint" :number="moderation || undefined" @toast="notify" @close="moderation=undefined" @changed="load()"/>
+    <div v-if="toast" role="status" class="notice">{{ toast }}</div>
+    <dialog ref="editor" class="album-editor" aria-labelledby="album-label" @cancel.stop @keydown.stop>
+      <form @submit.prevent="submitAlbum">
+        <h2 id="album-label">{{ editing }}</h2>
+        <template v-if="editing==='整理到合集'">
+          <p>可多选。取消勾选只移出合集，作品仍在收藏中。</p>
+          <label v-for="a in albums" :key="a.id"><input type="checkbox" v-model="choices" :value="a.id"/> {{ a.name }}</label>
+        </template>
+        <input autofocus v-model="name" maxlength="32" aria-label="合集名称" :placeholder="editing==='整理到合集' ? '也可输入新合集名（选填）' : '输入合集名'" />
+        <p v-if="hint" role="alert">{{ hint }}</p>
+        <div class="flexline"><span class="spacer"/><button type="button" @click="editor?.close()">取消</button><button class="primary" :disabled="!shelfReady">保存</button></div>
+      </form>
+    </dialog>
+  </dialog>
 </template>
-
-<style scoped>
-.community { width: min(760px, 94vw); height: min(740px, 90vh); display: flex; flex-direction: column; gap: 12px; }
-.community > * { flex-shrink: 0; }
-.stream { flex: 1 1 auto; min-height: 120px; overflow: auto; }
-article { padding: 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel2); }
-article + article { margin-top: 10px; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font: inherit; line-height: 1.6; }
-summary { cursor: pointer; }
-.row input { min-width: 120px; flex: 1; }
-footer { justify-content: center; }
-h3, p { margin: 0; }
-[role=alert] { color: var(--accent); }
-</style>
+<style scoped src="./CommunityGallery.css"></style>

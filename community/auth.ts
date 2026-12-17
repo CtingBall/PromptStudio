@@ -30,9 +30,9 @@ async function appJwt(env: AppConfig) {
   return `${input}.${base64url(new Uint8Array(signature))}`
 }
 
-async function request(path: string, bearer: string, body?: unknown) {
+async function request(path: string, bearer: string, body?: unknown, method = body ? 'POST' : 'GET') {
   return fetch('https://api.github.com' + path, {
-    method: body ? 'POST' : 'GET', redirect: 'manual', signal: AbortSignal.timeout(12000),
+    method, redirect: 'manual', signal: AbortSignal.timeout(12000),
     headers: {
       Authorization: `Bearer ${bearer}`, 'User-Agent': 'PromptStudio-Community',
       Accept: 'application/vnd.github+json', 'Content-Type': 'application/json',
@@ -63,11 +63,14 @@ async function installation(env: AppConfig) {
   return result
 }
 
-export async function github(env: AppConfig, path: string, body?: unknown) {
+export class GitHubNotFound extends Error {}
+
+export async function github(env: AppConfig, path: string, body?: unknown, method?: 'PATCH') {
   const auth = await installation(env)
-  const response = await request(path, auth.token, body)
+  const response = await request(path, auth.token, body, method)
   // Invalidate for the next caller, but never automatically replay a publication.
   if (response.status === 401 && tokens.get(env) === auth) tokens.delete(env)
+  if (response.status === 404) throw new GitHubNotFound()
   if (!response.ok) throw Error('GitHub ' + response.status)
   return response.json()
 }

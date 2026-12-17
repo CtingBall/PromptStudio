@@ -2,7 +2,7 @@
 // Serves the built web app from dist/ over a private app:// origin (so localStorage /
 // IndexedDB persist across updates), forwards /llm/chat to the user's AI endpoint
 // (replaces the Vite dev middleware), and auto-updates from GitHub Releases.
-const { app, BrowserWindow, protocol, net, shell, dialog, Menu } = require('electron')
+const { app, BrowserWindow, protocol, net, shell, dialog, Menu, screen } = require('electron')
 const path = require('path')
 const { pathToFileURL } = require('url')
 
@@ -50,8 +50,13 @@ function serve(req) {
 
 let win = null
 function createWindow() {
+  // Electron reports usable bounds in DIP, excluding the taskbar even at high DPI.
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea
+  const width = Math.min(1920, area.width, Math.max(1680, Math.round(area.width * .92)))
+  const height = Math.min(1200, area.height, Math.max(1040, Math.round(area.height * .93)))
   win = new BrowserWindow({
-    width: 1440, height: 920, minWidth: 960, minHeight: 600,
+    x: area.x + Math.floor((area.width - width) / 2), y: area.y + Math.floor((area.height - height) / 2),
+    width, height, minWidth: Math.min(width, 960), minHeight: Math.min(height, 600),
     show: false, backgroundColor: '#1b1d22', title: '千夏绘卷',
     icon: path.join(__dirname, '..', 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     webPreferences: { contextIsolation: true, sandbox: true },

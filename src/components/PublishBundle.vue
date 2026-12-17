@@ -1,0 +1,229 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { doc } from '../lib/store'
+import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/types'
+import { anonymousName, makePreview, positive, publicPost, sendPost } from '../lib/community'
+import { maxWithPreview, previewBytes } from '../../community/protocol'
+
+const props = defineProps<{ current?: PromptSet; endpoint: string }>()
+const emit = defineEmits<{ busy: [value: boolean]; published: [number: number, category: Category]; dirty: [value: boolean] }>()
+const initialName = anonymousName()
+const nickname = ref(initialName)
+const title = ref('')
+const query = ref('')
+const filter = ref<Category | ''>('')
+const limit = ref(60)
+const picker = ref<HTMLInputElement>()
+const cover = ref<string>()
+const confirmed = ref(false)
+const error = ref('')
+const action = ref<'' | 'image' | 'post'>('')
+const published = ref<number>()
+const locked = computed(() => !!action.value || !!published.value)
+
+const library = computed(() => new Map(doc.sets.map(s => [s.id, s])))
+const initial = props.current?.tags.length && library.value.has(props.current.id) ? props.current : undefined
+const selection = ref(initial ? [{ id: initial.id, name: initial.name }] : [])
+const selected = computed(() => new Set(selection.value.map(item => item.id)))
+const matches = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  return doc.sets.filter(s => (!filter.value || (s.category || 'SAFE') === filter.value) &&
+    (!q || [s.name, s.folder, ...s.labels || []].some(v => v?.toLowerCase().includes(q)) ||
+      s.tags.some(t => t.en.toLowerCase().includes(q) || t.zh?.toLowerCase().includes(q))))
+})
+watch([query, filter], () => limit.value = 60)
+function toggle(s: PromptSet) {
+  if (locked.value) return
+  if (selected.value.has(s.id)) selection.value = selection.value.filter(item => item.id !== s.id)
+  else if (selection.value.length < 12 && s.tags.length) selection.value.push({ id: s.id, name: s.name })
+}
+function move(i: number, delta: number) {
+  const next = selection.value.slice()
+  next.splice(i + delta, 0, ...next.splice(i, 1))
+  selection.value = next
+}
+const minimum = computed(() => Math.max(0, ...selection.value.map(item => CATEGORIES.indexOf(library.value.get(item.id)?.category || 'SAFE'))))
+const requested = ref<Category>('SAFE')
+const category = computed(() => CATEGORIES[Math.max(minimum.value, CATEGORIES.indexOf(requested.value))])
+
+// Build the text part first so the selected cover can fit in the remaining Issue budget.
+const text = computed(() => {
+  if (selection.value.length < 2) return { error: '请至少选择两组提示词。' }
+  try {
+    const [first, ...bundle] = selection.value.map(({ id, name }, i) => {
+      const set = library.value.get(id)
+      if (!set) throw Error(`第 ${i + 1} 组已不在本地库，请移除。`)
+      if (set.category && !CATEGORIES.includes(set.category)) throw Error(`请检查第 ${i + 1} 组的本地分级。`)
+      return { name, tags: set.tags, negative: set.negative }
+    })
+    const post = publicPost({ nickname: nickname.value, name: title.value, category: category.value,
+      firstName: first.name, tags: first.tags, negative: first.negative, bundle })
+    return { post, bytes: new TextEncoder().encode(JSON.stringify(post)).length }
+  } catch (e) { return { error: (e as Error).message } }
+})
+const preview = computed(() => {
+  const { post, error } = text.value
+  if (!post) return { error }
+  try { return { post: cover.value ? publicPost({ ...post, preview: cover.value }) : post } }
+  catch (e) { return { error: (e as Error).message } }
+})
+watch([preview, cover, () => props.endpoint], () => {
+  confirmed.value = false
+  error.value = ''
+}, { flush: 'sync' })
+watch(action, value => emit('busy', !!value), { flush: 'sync' })
+watch(() => !published.value && (!!title.value || !!cover.value || confirmed.value || nickname.value !== initialName ||
+  requested.value !== 'SAFE' || selection.value.length !== (initial ? 1 : 0) ||
+  selection.value[0]?.id !== initial?.id || selection.value[0]?.name !== initial?.name),
+  value => emit('dirty', value), { flush: 'sync' })
+
+async function choose(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || locked.value) return
+  confirmed.value = false
+  error.value = ''
+  action.value = 'image'
+  try {
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 24 * 1024 * 1024) throw Error('请选择不超过 24 MB 的 PNG、JPEG 或 WebP 图片')
+    const budget = Math.min(previewBytes, Math.floor((maxWithPreview - (text.value.bytes || 0) - 50) / 4) * 3)
+    if (budget <= 0) throw Error('没有剩余封面空间，请精简合集')
+    const data = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = reader.onabort = () => reject(Error('无法读取图片'))
+      reader.readAsDataURL(file)
+    })
+    cover.value = await makePreview(data, budget)
+  } catch (e) { error.value = `${(e as Error).message}。${cover.value ? '仍保留原封面。' : '当前无封面。'}` }
+  finally { action.value = '' }
+}
+async function publish() {
+  const post = preview.value.post
+  if (!confirmed.value || !post || !props.endpoint || locked.value) return
+  action.value = 'post'
+  error.value = ''
+  try { published.value = await sendPost(props.endpoint, post) }
+  catch (e) { error.value = `${(e as Error).message}。结果不确定时请先刷新社区，避免重复发布。` }
+  finally { confirmed.value = false; action.value = '' }
+  if (published.value) emit('published', published.value, post.category)
+}
+</script>
+
+<template>
+  <div class="bundle">
+    <div class="columns">
+      <section>
+        <div class="row"><h3>本地提示词组</h3><small>找到 {{ matches.length }} 组</small></div>
+        <div class="row">
+          <input v-model="query" type="search" placeholder="搜索组名、目录、标签、提示词" aria-label="搜索本地组" />
+          <select v-model="filter" aria-label="筛选本地分级"><option value="">全部分级</option>
+            <option v-for="c in CATEGORIES" :key="c" :value="c">{{ RATING_LABEL[c] }}</option>
+          </select>
+        </div>
+        <div class="list">
+          <button v-for="s in matches.slice(0, limit)" :key="s.id" class="row option" :aria-pressed="selected.has(s.id)"
+            :disabled="locked || (!selected.has(s.id) && (!s.tags.length || selection.length >= 12))" @click="toggle(s)">
+            <span>{{ selected.has(s.id) ? '✓' : '＋' }}</span>
+            <span class="label">{{ s.name || '未命名' }}<small v-if="s.folder">{{ s.folder }}</small></span>
+            <small>{{ RATING_LABEL[s.category || 'SAFE'] }} · {{ s.tags.length }} 词</small>
+          </button>
+          <button v-if="matches.length > limit" @click="limit += 60">显示更多</button>
+          <small v-if="!matches.length">{{ doc.sets.length ? '没有符合条件的组，试试其他关键词或分级。' : '本地库为空，请先创建提示词组。' }}</small>
+        </div>
+        <div class="row"><strong>合集封面</strong><small>选填 · 本地压缩并移除元数据</small></div>
+        <input ref="picker" type="file" hidden accept="image/png,image/jpeg,image/webp" :disabled="locked" @change="choose" />
+        <div class="row">
+          <button :disabled="locked" @click="picker?.click()">{{ action === 'image' ? '处理中…' : cover ? '更换封面' : '选择一张图片' }}</button>
+          <button v-if="cover" :disabled="locked" @click="cover = undefined">移除封面</button>
+          <small v-else>PNG / JPEG / WebP ≤ 24 MB</small>
+        </div>
+        <img v-if="cover" :src="cover" alt="将公开发布的压缩封面" />
+      </section>
+      <section class="proof">
+        <div class="row"><h3>公开预览</h3><strong>{{ selection.length }} / 12 组</strong></div>
+        <input v-model="title" :disabled="locked" maxlength="80" placeholder="填写公开合集名" aria-label="合集名" />
+        <div class="row">
+          <input v-model="nickname" :disabled="locked" maxlength="24" placeholder="匿名昵称" aria-label="匿名昵称" />
+          <button :disabled="locked" @click="nickname = anonymousName()">随机昵称</button>
+        </div>
+        <small>按下列顺序发布，首组为主组。可修改公开组名，不影响本地。</small>
+        <div class="order">
+          <article v-for="(item, i) in selection" :key="item.id">
+            <div class="row">
+              <strong>{{ i + 1 }}</strong>
+              <input v-model="item.name" :disabled="locked" maxlength="80" :aria-label="`第 ${i+1} 组公开名称`" />
+              <button :disabled="locked || !i" :aria-label="`上移第 ${i+1} 组`" @click="move(i, -1)">↑</button>
+              <button :disabled="locked || i === selection.length-1" :aria-label="`下移第 ${i+1} 组`" @click="move(i, 1)">↓</button>
+              <button :disabled="locked" :aria-label="`移除第 ${i+1} 组`" @click="selection.splice(i, 1)">×</button>
+            </div>
+            <details v-if="text.post">
+              <summary>查看正负面词 · {{ RATING_LABEL[library.get(item.id)?.category || 'SAFE'] }}</summary>
+              <pre>{{ positive(i ? { ...text.post, ...text.post.bundle![i-1] } : text.post) }}</pre>
+              <pre>负面词：{{ (i ? text.post.bundle![i-1].negative : text.post.negative) || '无' }}</pre>
+            </details>
+          </article>
+        </div>
+        <small>合集分级不能低于所选组的最高分级，请同时考虑封面。</small>
+        <div class="row ratings" role="group" aria-label="合集分级">
+          <button v-for="(c,i) in CATEGORIES" :key="c" :disabled="locked || i < minimum" :aria-pressed="category === c" @click="requested = c">{{ RATING_LABEL[c] }}</button>
+        </div>
+        <p v-if="preview.error" role="status">{{ preview.error }}</p>
+        <details v-else-if="preview.post"><summary>查看实际发送的全部字段</summary><pre>{{ JSON.stringify(preview.post, null, 2) }}</pre></details>
+      </section>
+      <footer>
+        <p v-if="error" role="alert">{{ error }}</p>
+        <p v-if="published" role="status">已发布合集 #{{ published }}</p>
+        <template v-else>
+          <small>将公开昵称、合集名、分级、全部所选组的公开名称、正负面词（含权重、分段名）{{ cover ? '和所选封面' : '，不附图' }}。不发送翻译、备注、目录、历史和设置。昵称未经验证。</small>
+          <div class="row consent">
+            <label><input v-model="confirmed" type="checkbox" :disabled="locked || !preview.post || !endpoint" />
+              <span>我已核对分享权限、分级与隐私，同意通过 <bdi>{{ endpoint || '社区服务' }}</bdi> 公开发布到 GitHub Issues，<strong>无法自行撤回</strong>。</span>
+            </label>
+            <button class="primary" :disabled="!confirmed || locked || !endpoint || !preview.post" @click="publish">{{ action === 'post' ? '发布中…' : '确认公开发布合集' }}</button>
+          </div>
+        </template>
+      </footer>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.bundle { container-type:inline-size; width:100%; min-width:0; overflow-wrap:anywhere }
+.columns { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,6fr); gap:18px 24px; align-items:start }
+section,footer { display:flex; flex-direction:column; gap:10px; min-width:0 }
+section:first-child { padding-top:10px }
+.row,label { display:flex; align-items:center; gap:8px; justify-content:space-between }
+h3,p,pre { margin:0 }
+small,summary { color:var(--muted); line-height:1.55; font-size:.88em }
+button,select,input:not([type=checkbox]) { padding:.55em .75em; border-radius:9px }
+input:not([type=checkbox]),.label,.ratings button { flex:1; min-width:0 }
+input:not([type=checkbox]) { background:var(--bg) }
+.list,.order { overflow:auto; max-height:300px; scrollbar-gutter:stable }
+.list { height:300px; border-block:1px solid var(--border); padding:5px 0 }
+.option { width:100%; border-color:transparent; background:transparent; text-align:left }
+.label,.label small { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+[aria-pressed=true] { color:var(--accent); background:var(--accent-soft); border-color:var(--accent) }
+img { width:100%; max-height:200px; object-fit:contain; border-radius:12px; background:var(--bg) }
+.proof { background:radial-gradient(ellipse at top right,var(--accent-soft),transparent 60%),var(--panel2); padding:16px; border:1px solid var(--border); border-radius:16px }
+article { padding:8px 0; border-bottom:1px solid var(--border) }
+article .row { gap:5px }
+article strong { min-width:1.4em; color:var(--accent) }
+article button { padding-inline:8px }
+article summary { margin:5px 0 0 2em }
+summary { cursor:pointer }
+summary:hover,bdi { color:var(--accent) }
+pre { white-space:pre-wrap; margin:6px 0; user-select:text; font:inherit; line-height:1.55 }
+.proof > details pre { max-height:180px; overflow:auto; font-family:monospace }
+footer { grid-column:1/-1; border-top:1px solid var(--border); padding-top:12px }
+label { align-items:flex-start; cursor:pointer; line-height:1.55 }
+input[type=checkbox] { flex:none; width:16px; height:16px; accent-color:var(--accent) }
+.primary { padding:.8em 1.5em }
+[role=alert] { color:var(--danger) }
+@container (max-width:700px) {
+  .columns { grid-template-columns:minmax(0,1fr) }
+  .list { height:210px }
+  .consent { flex-direction:column; align-items:stretch }
+}
+</style>

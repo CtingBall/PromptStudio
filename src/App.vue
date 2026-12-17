@@ -6,7 +6,9 @@ import { ui, THEMES, dragSplit, clampW } from './lib/ui'
 import TagChip from './components/TagChip.vue'
 import GenerateDialog from './components/GenerateDialog.vue'
 import ReverseDialog from './components/ReverseDialog.vue'
-import CommunityDialog from './components/CommunityDialog.vue'
+import { defineAsyncComponent } from 'vue'
+const CommunityDialog = defineAsyncComponent(() => import('./components/CommunityDialog.vue'))
+import ReleaseNotes from './components/ReleaseNotes.vue'
 import { serializeTags } from './lib/tags'
 import Sidebar from './components/Sidebar.vue'
 import Gallery from './components/Gallery.vue'
@@ -102,6 +104,16 @@ async function manualBackup() {
 const showOut = ref(false)
 const showShare = ref(false)
 const panel = ref<'' | 'reverse' | 'community'>('')
+// Only mark a release when its dialog actually opens, never during onboarding.
+const releaseKey = `ps-release:${APP_VERSION}`
+const showRelease = ref(localStorage.getItem(releaseKey) !== '1')
+function markReleaseShown() {
+  try { localStorage.setItem(releaseKey, '1') } catch { /* full storage: still allow dismissal */ }
+}
+function closeRelease(community: boolean) {
+  showRelease.value = false
+  if (community) panel.value = 'community'
+}
 const sidebar = ref<InstanceType<typeof Sidebar>>()
 function reveal(id: string) {
   selectedId.value = id
@@ -651,7 +663,7 @@ function clampMaxImages() {
         <button class="rail-btn" :title="'主题：' + themeLabel + '（点击切换）'" @click="nextTheme"><Icon :name="ui.theme === 'light' ? 'sun' : ui.theme === 'sakura' ? 'sakura' : 'moon'" /><span>{{ themeLabel }}</span><i v-if="isNew('theme')" class="dot" /></button>
         <button class="rail-btn" :title="ui.asideOpen ? '收起右侧返图/AI 面板' : '展开右侧返图/AI 面板'" @click="ui.asideOpen = !ui.asideOpen"><Icon name="picture" /><span>{{ ui.asideOpen ? '收起返图' : '返图/AI' }}</span></button>
         <button class="rail-btn" title="设置（API、外观、数据）" @click="showSettings = true"><Icon name="gear" /><span>设置</span><i v-if="!doc.settings.apiKey" class="dot" title="还没填 API Key" /></button>
-        <small class="rail-ver" @click="tapVer">V{{ APP_VERSION }}</small>
+        <button class="rail-ver ghost" style="cursor: pointer; padding-inline: 4px" title="重看版本公告" @click="showRelease = true">公告<br />V{{ APP_VERSION }}</button>
       </nav>
       <Sidebar ref="sidebar" v-model:selected="selectedId" @toast="flash" @export="openXfer('export', $event)" />
       <div class="splitter" title="拖动调整宽度" @pointerdown="startSide" @dblclick="ui.sideW = 280" />
@@ -913,9 +925,10 @@ function clampMaxImages() {
             <label class="row"><input v-model="ui.petals" type="checkbox" style="width: auto" :disabled="!ui.motion" />飘落樱花</label>
           </div>
           <h5>数据</h5>
-          <div class="row" style="gap: 8px">
+          <div class="row wrap" style="gap: 8px">
             <button class="ghost" @click="manualBackup">备份全部数据</button>
             <span class="muted" style="font-size: 12px; user-select: none" @click="tapVer">当前版本 V{{ APP_VERSION }}</span>
+            <button class="ghost" @click="showSettings = false; showRelease = true">版本公告</button>
             <button class="ghost" :disabled="updBusy" @click="checkUpdate">{{ updBusy ? '检查中…' : '检查更新' }}</button>
           </div>
           <div class="row" style="gap: 8px">
@@ -937,6 +950,7 @@ function clampMaxImages() {
     <HistoryDialog v-if="showHistory && current" :set="current" @close="showHistory = false" @toast="flash" />
     <ManualDialog v-if="showManual" @close="showManual = false" />
     <Tutorial v-if="showTour" @close="closeTour" @manual="showManual = true" />
+    <ReleaseNotes v-if="showRelease && !showTour && !showManual" :version="APP_VERSION" @shown="markReleaseShown" @close="closeRelease" />
     <TransferDialog v-if="xfer" :mode="xfer" :preselect="xferIds" :current="selectedId"
       @close="xfer = ''" @toast="flash" @select="reveal" />
     <Credits />
