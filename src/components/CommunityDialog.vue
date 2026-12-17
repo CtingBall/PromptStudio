@@ -41,6 +41,9 @@ const dirty = ref(false)
 const loading = ref(false)
 const error = ref('')
 const connectionError = ref('')
+const addressIssue = computed(() => {
+  try { communityOrigin(address.value.trim()); return '' } catch { return '请填写可信的 HTTPS 服务根地址，不含路径、账号或参数。' }
+})
 const page = ref(0)
 const feed = ref<Feed>({ items: [], more: false })
 const shelf = ref<Work[]>([])
@@ -322,8 +325,9 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
         </template>
         <form v-else-if="tab === '连接设置'" class="config" @submit.prevent="connect(address)">
           <h2>连接设置</h2><p>仅连接可信的社区服务。服务方可看到 IP 和搜索词，投稿会公开至 GitHub。切换地址后，本机收藏按站点独立显示。</p>
+          <p class="guide-note">填入服务根地址后保存并连接，或点「恢复官方」直接切回。审核使用已保存的站点。</p>
           <input v-model="address" aria-label="社区地址" placeholder="https://…" />
-          <p role="alert">{{ connectionError }}</p><button class="primary">保存并连接</button> <button type="button" @click="connect(official)">恢复官方</button>
+          <p role="alert">{{ connectionError }}</p><button class="primary" v-guide="{ reason: addressIssue, target: '.config input' }">保存并连接</button> <button type="button" @click="connect(official)">恢复官方</button>
           <hr/><button type="button" @click="moderation=0">内容审核 · 管理员</button>
         </form>
         <template v-else>
@@ -350,6 +354,7 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
               </div>
             </template>
           </div>
+          <p v-if="tab !== '我的收藏'" class="guide-note">{{ home ? '搜索或筛选投稿' : '选择系列，按关键词筛选' }} → 点作品查看、复制或导入提示词。点爱心收藏到本机。</p>
           <form class="tools flexline wrap" @submit.prevent="runSearch">
             <strong v-if="home">灵感画廊</strong>
             <select v-if="tab !== '主题合集'" v-model="filters.category" aria-label="分级筛选" @change="runSearch"><option value="ALL">全部分级</option><option v-for="c in CATEGORIES" :key="c" :value="c">{{ RATING_LABEL[c] }}</option></select>
@@ -362,8 +367,8 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
           </form>
           <div class="status flexline wrap"><span role="status">{{ loading ? '正在更新…' : `${works.length} 组` }} {{ home ? ` · ${endpoint === official ? '官方公共区' : endpoint} · 已载入 ${feed.items.length} 篇投稿` : '' }}</span>
             <span v-if="home && feed.more">筛选和排序仅作用于已载入内容</span>
-            <span class="spacer"/><button class="plain" @click="reset">重置筛选</button><button v-if="home" class="plain" :disabled="loading" @click="runSearch">↻ 刷新</button>
-            <button v-else :disabled="!works.length" @click="batch(resultGroups)">导入当前结果 · {{ resultGroups.length }} 组</button>
+            <span class="spacer"/><button class="plain reset-filters" @click="reset">重置筛选</button><button v-if="home" class="plain" :disabled="loading" @click="runSearch">↻ 刷新</button>
+            <button v-else v-guide="{ reason: works.length ? '' : tab === '我的收藏' && !shelf.length ? '请先到发现页点爱心收藏作品。' : '没有可导入的结果，请重置筛选或切换合集。', target: tab === '我的收藏' && !shelf.length ? 'nav button' : '.reset-filters' }" @click="works.length && batch(resultGroups)">导入当前结果 · {{ resultGroups.length }} 组</button>
           </div>
           <p v-if="home && error" role="alert">社区暂时不可用：{{ error }} <button @click="load(page > 0)">重试</button></p>
           <p v-if="home && receipt" class="flexline wrap" role="status">已发布 #{{ receipt.number }} · {{ RATING_LABEL[receipt.category] }}
@@ -423,9 +428,10 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
           <p>可多选。取消勾选只移出合集，作品仍在收藏中。</p>
           <label v-for="a in albums" :key="a.id"><input type="checkbox" v-model="choices" :value="a.id"/> {{ a.name }}</label>
         </template>
+        <p class="guide-note">{{ editing === '整理到合集' ? '勾选已有合集或输入新合集名。全部取消且留空时，仅保留在全部收藏中。' : '填写不重复的合集名并保存，仅在本机收藏中生效。' }}</p>
         <input autofocus v-model="name" maxlength="32" aria-label="合集名称" :placeholder="editing==='整理到合集' ? '也可输入新合集名（选填）' : '输入合集名'" />
         <p v-if="hint" role="alert">{{ hint }}</p>
-        <div class="flexline"><span class="spacer"/><button type="button" @click="editor?.close()">取消</button><button class="primary" :disabled="!shelfReady">保存</button></div>
+        <div class="flexline"><span class="spacer"/><button type="button" @click="editor?.close()">取消</button><button class="primary" :disabled="!shelfReady" v-guide="{ reason: editing !== '整理到合集' && !name.trim() ? '请先填写合集名称。' : '', target: '[aria-label=合集名称]' }">保存</button></div>
       </form>
     </dialog>
   </dialog>

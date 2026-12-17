@@ -1,0 +1,22 @@
+.guide-note {
+  margin: .45rem 0; padding: .45rem .7rem; border-radius: 8px;
+  background: var(--accent-soft); color: var(--text); font-size: .86rem;
+  line-height: 1.55; white-space: normal; overflow-wrap: anywhere;
+}
+[data-guide]:not(:disabled) { cursor: help; }
+button[data-guide]:not(:disabled) {
+  border: 1px dashed var(--accent); background: var(--panel2); color: var(--text);
+}
+button[data-guide]:not(:disabled)::after {
+  content: '?'; display: inline-block; margin-inline-start: .4em; color: var(--accent);
+  font-weight: bold; font-size: .9em;
+}
+[data-guide-focus] { outline: 2px solid var(--accent) !important; outline-offset: 2px; }
+.guide-tip {
+  position: fixed; z-index: 10000; bottom: 22px; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: min(90vw, 34rem); line-height: 1.55; overflow-wrap: anywhere;
+  pointer-events: none; background: var(--panel); color: var(--text); border: 1px solid var(--accent);
+  box-shadow: var(--shadow); padding: .65em 1em; border-radius: 12px;
+}
+.guide-tip.at-top { bottom: auto; top: 22px; }
+.guide-tip::before { content: '下一步  '; color: var(--accent); font-weight: 600; white-space: pre; }

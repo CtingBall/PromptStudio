@@ -222,6 +222,11 @@ const input = ref('')
 const destination = computed(() => normalizedPath(input.value))
 const moveWarning = computed(() => moveError(selFolders.value, destination.value, folders.value))
 const labels = computed(() => [...new Set(input.value.split(/[,，]/).map(l => l.trim()).filter(Boolean))])
+const batchReason = computed(() => {
+  if (batch.value === '移动到') return S.sel.value.length ? moveWarning.value : '请取消后重新选择要移动的项目。'
+  if (!sel.value.length) return '请取消后重新勾选提示词组。'
+  return labels.value.length ? '' : '请先输入标签，或点选下方的标签。'
+})
 const suggestions = computed(() => {
   if (batch.value === '移动到') return folders.value.filter(f => f.toLowerCase().includes(input.value.trim().toLowerCase()))
   return batch.value === '移除标签' ? [...new Set(selSets().flatMap(s => s.labels || []))] : allLabels.value
@@ -236,15 +241,13 @@ function chooseSuggestion(value: string) {
   else input.value = (labels.value.includes(value) ? labels.value.filter(l => l !== value) : [...labels.value, value]).join(', ')
 }
 function applyBatch() {
-  if (!batch.value) return
+  if (!batch.value || batchReason.value) return
   if (batch.value === '移动到') {
-    if (moveWarning.value || !S.sel.value.length) return
     const t = destination.value
     const n = moveSets(sel.value, t) + moveFolders(selFolders.value, t)
     emit('toast', n ? `已移动 ${n} 项到 ${t || '根目录'}` : '所选项已经在目标文件夹中')
   } else {
     const ls = labels.value
-    if (!ls.length || !sel.value.length) return
     let changed = 0
     for (const s of selSets()) {
       const before = s.labels || []
@@ -256,7 +259,14 @@ function applyBatch() {
   batchDialog.value?.close()
 }
 const aiBusy = ref('')
+const classifyReason = computed(() => {
+  const { baseUrl, apiKey, routes } = doc.settings
+  if (!routes?.classify?.baseUrl?.trim() && !baseUrl?.trim()) return '请先在设置里填写 AI 的 API 地址。'
+  if (!routes?.classify?.apiKey?.trim() && !apiKey?.trim()) return '请先在设置里填写 AI 的 API Key。'
+  return ''
+})
 async function bulkClassify() {
+  if (aiBusy.value || classifyReason.value) return
   const list = selSets()
   for (let i = 0; i < list.length; i++) {
     aiBusy.value = `AI 整理 ${i + 1}/${list.length}`
@@ -377,7 +387,7 @@ function randomSet() {
     ? doc.sets.filter((s) => !pre || s.folder === pre || (s.folder || '').startsWith(pre + '/'))
     : visible.value
   if (pool.length > 1) pool = pool.filter((s) => s.id !== lastRand.value)
-  if (!pool.length) return emit('toast', '这里没有可抽的提示词组')
+  if (!pool.length) return emit('toast', '没有可抽的组，请清空筛选、切换文件夹或新建提示词组。')
   const w = pool.map((s) => (s.shots?.length ? 2 : 1) + (s.favorite ? 1 : 0))
   let r = Math.random() * w.reduce((a, b) => a + b, 0), i = 0
   while ((r -= w[i]) > 0 && i < pool.length - 1) i++
@@ -523,7 +533,7 @@ function ctxOpen(k: string) { if (k) isFolderKey(k) ? openFolder(folderOf(k)) : 
           <option v-for="f in folders" :key="f" :value="f">{{ f }}</option>
         </select>
         <button class="ghost icon-btn" :title="ui.explorer ? '切换到经典列表（文件夹下拉筛选）' : '切换到资源管理器式文件夹'" @click="toggleView"><Icon :name="ui.explorer ? 'folder' : 'layers'" /></button>
-        <select v-model="sort" style="flex: 1; min-width: 0" title="排序">
+        <select v-model="sort" style="flex: 1; min-width: 0" title="选择「手动」后，可拖动提示词组调整顺序">
           <option value="manual">手动</option>
           <option value="updated">最近修改</option>
           <option value="created">最新创建</option>
@@ -542,7 +552,7 @@ function ctxOpen(k: string) { if (k) isFolderKey(k) ? openFolder(folderOf(k)) : 
       </div>
 
       <template v-if="allLabels.length">
-        <div class="row label-head" @click="ui.labelsOpen = !ui.labelsOpen">
+        <div class="row label-head" title="展开后点选标签，只显示同时包含所选标签的组" @click="ui.labelsOpen = !ui.labelsOpen">
           <span>{{ ui.labelsOpen ? '▾' : '▸' }} 标签筛选</span>
           <span class="badge">{{ allLabels.length }}</span>
           <span v-if="label.length" class="badge" style="color: var(--accent)">已选 {{ label.length }}</span>
@@ -566,9 +576,10 @@ function ctxOpen(k: string) { if (k) isFolderKey(k) ? openFolder(folderOf(k)) : 
         </select>
         <button v-if="filtered || (!ui.explorer && folder)" class="ghost sm" @click="clearFilters">清空筛选</button>
         <button :class="['sm', bulk ? 'on' : 'ghost']" title="显示勾选框（不开也能 Ctrl / Shift 多选、拖框选）" @click="bulk = !bulk; markUsed('bulk')"><Icon name="checklist" /> {{ bulk ? '完成' : '勾选' }}</button>
-        <button class="ghost sm" title="全选（Ctrl+A）" @click="S.all()">全选</button>
+        <button class="ghost sm" v-guide="{ reason: !visible.length && !shownFolders.length ? '列表为空，请清空筛选或新建提示词组。' : '' }" title="全选当前列表（Ctrl+A）" @click="S.all()">全选</button>
         <button v-if="S.sel.value.length" class="ghost sm" title="取消选择（Esc）" @click="S.clear()">取消</button>
       </div>
+      <div v-if="bulk" class="guide-note">勾选后批量整理；文件夹内的组不会自动勾选。</div>
       <div v-if="sel.length || selFolders.length" class="row sel-bar" style="margin-top: 4px; gap: 4px; flex-wrap: wrap">
         <select v-if="sel.length" class="sm" @change="bulkRating(($event.target as HTMLSelectElement).value); ($event.target as HTMLSelectElement).value = ''">
           <option value="">分级…</option>
@@ -579,8 +590,8 @@ function ctxOpen(k: string) { if (k) isFolderKey(k) ? openFolder(folderOf(k)) : 
         <template v-if="sel.length">
           <button class="ghost sm" @click="beginBatch('添加标签')">+标签</button>
           <button class="ghost sm" @click="beginBatch('移除标签')">−标签</button>
-          <button class="ghost sm" :disabled="!!aiBusy" @click="bulkClassify">{{ aiBusy || '✨AI 整理' }}</button>
-          <button v-if="sel.length > 1" class="ghost sm" @click="bulkMerge">合并</button>
+          <button class="ghost sm" title="将提示词、文件夹和标签发给 AI，直接更新名称、分级、文件夹和标签" :disabled="!!aiBusy" v-guide="{ reason: classifyReason }" @click="bulkClassify">{{ aiBusy || '✨AI 整理' }}</button>
+          <button class="ghost sm" title="合并提示词并去重，保留原组" v-guide="{ reason: sel.length < 2 ? '用「勾选」或 Ctrl 加选，至少选两组才能合并。' : '', target: '.side-list' }" @click="bulkMerge">合并</button>
           <button class="ghost sm" @click="emit('export', sel)">导出</button>
         </template>
         <button class="ghost danger sm" title="Delete" @click="deleteSelected">删除</button>
@@ -593,9 +604,9 @@ function ctxOpen(k: string) { if (k) isFolderKey(k) ? openFolder(folderOf(k)) : 
       <span title="放大：大图卡片">▦</span>
     </div>
     <div v-if="ui.explorer" class="crumbs">
-      <button class="ghost sm nav-btn" :disabled="!back.length" title="后退（Alt+← / Backspace / 鼠标侧键）" @click="goBack">←</button>
-      <button class="ghost sm nav-btn" :disabled="!fwd.length" title="前进（Alt+→）" @click="goFwd">→</button>
-      <button class="ghost sm nav-btn" :disabled="!folder" title="上一级（Alt+↑）" @click="upFolder">↑</button>
+      <button class="ghost sm nav-btn" v-guide="{ reason: back.length ? '' : '还没有上一个位置，请先双击打开文件夹。' }" title="后退（Alt+← / Backspace / 鼠标侧键）" @click="goBack">←</button>
+      <button class="ghost sm nav-btn" v-guide="{ reason: fwd.length ? '' : '先后退，再点这里返回刚才的位置。' }" title="前进（Alt+→）" @click="goFwd">→</button>
+      <button class="ghost sm nav-btn" v-guide="{ reason: folder ? '' : '已经在根目录，没有上一级。' }" title="上一级（Alt+↑）" @click="upFolder">↑</button>
       <div class="crumb-path">
         <span :class="['crumb', { hover: fHover === '/' }]" @click="openFolder('')"
           @dragover.prevent="fHover = '/'" @dragleave="fHover = ''" @drop.prevent="dropOnFolder('')">🏠 全部</span>
@@ -670,7 +681,7 @@ function ctxOpen(k: string) { if (k) isFolderKey(k) ? openFolder(folderOf(k)) : 
         </div>
       </div>
       </template>
-      <p v-if="!visible.length && !shownFolders.length" class="muted empty-hint" @contextmenu.prevent="openCtx($event)">{{ browsing ? (folder ? '这个文件夹是空的。可以把提示词组拖进来，或右键新建。' : '还没有提示词组') : '没有匹配的提示词组' }}</p>
+      <p v-if="!visible.length && !shownFolders.length" class="muted empty-hint" @contextmenu.prevent="openCtx($event)">{{ filtered || (!ui.explorer && folder) ? '没有匹配的组。试试「清空筛选」。' : folder ? '文件夹为空。右键新建，或从上一级拖入提示词组。' : '点击「新建提示词组」开始编辑，或导入已有提示词。' }}</p>
       <div v-if="mq.rect.value" class="marquee" :style="{ left: mq.rect.value.x + 'px', top: mq.rect.value.y + 'px', width: mq.rect.value.w + 'px', height: mq.rect.value.h + 'px' }" />
     </div>
     <div class="status-bar">
@@ -684,6 +695,7 @@ function ctxOpen(k: string) { if (k) isFolderKey(k) ? openFolder(folderOf(k)) : 
       <dialog v-if="batch" ref="batchDialog" class="archive-dialog" aria-labelledby="archive-title" @close="batch = ''; focusList()" @keydown.stop>
         <form @submit.prevent="applyBatch">
           <strong id="archive-title">{{ batch }} · {{ batch === '移动到' ? `${S.sel.value.length} 项` : `${sel.length} 组` }}</strong>
+          <div class="guide-note">{{ batch === '移动到' ? '点选文件夹或输入新路径，留空移到根目录。' : '输入或点选标签，确认后只修改所选组。' }}</div>
           <input v-model="input" autofocus :aria-label="batch" :placeholder="batch === '移动到' ? '文件夹路径，如 角色/夜景，留空移到根目录' : '多个标签用逗号分隔'" />
           <div class="pills targets">
             <button v-if="batch === '移动到'" type="button" class="pill" @click="input = ''">根目录</button>
@@ -693,7 +705,7 @@ function ctxOpen(k: string) { if (k) isFolderKey(k) ? openFolder(folderOf(k)) : 
           <div class="row">
             <span class="spacer" />
             <button type="button" class="ghost" @click="batchDialog?.close()">取消</button>
-            <button class="primary" type="submit" :disabled="batch === '移动到' ? !!moveWarning || !S.sel.value.length : !labels.length || !sel.length">确认{{ batch === '移动到' ? '移动' : batch }}</button>
+            <button class="primary" type="submit" v-guide="{ reason: batchReason, target: 'input[autofocus]' }">确认{{ batch === '移动到' ? '移动' : batch }}</button>
           </div>
         </form>
       </dialog>
@@ -716,8 +728,8 @@ function ctxOpen(k: string) { if (k) isFolderKey(k) ? openFolder(folderOf(k)) : 
           <button class="ghost" @click="ctxDo(newFolder)">新建文件夹<kbd>Ctrl+Shift+N</kbd></button>
           <button class="ghost" @click="ctxDo(create)">新建提示词组</button>
           <hr />
-          <button class="ghost" :disabled="!clip" @click="ctxDo(() => paste())">粘贴<kbd>Ctrl+V</kbd></button>
-          <button class="ghost" @click="ctxDo(S.all)">全选<kbd>Ctrl+A</kbd></button>
+          <button class="ghost" v-guide="{ reason: clip ? '' : '请先在库中剪切项目或复制提示词组。' }" @click="ctxDo(() => paste())">粘贴<kbd>Ctrl+V</kbd></button>
+          <button class="ghost" v-guide="{ reason: !visible.length && !shownFolders.length ? '列表为空，请清空筛选或新建提示词组。' : '' }" @click="ctxDo(S.all)">全选<kbd>Ctrl+A</kbd></button>
           <button v-if="ui.explorer && folder" class="ghost" @click="ctxDo(upFolder)">返回上一级<kbd>Alt+↑</kbd></button>
         </template>
       </div>

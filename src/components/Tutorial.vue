@@ -11,7 +11,13 @@ const STEPS: Step[] = [
   { title: '欢迎来到千夏绘卷！', icon: 'sakura', art: '/art/welcome.webp',
     text: '我是看板娘千夏～这里是管理 AI 绘画提示词的地方：写标签、自动翻译、一键生成、画框布局、保存返图，一站搞定。花一分钟跟我走一遍吧！' },
   { title: '认识功能栏', icon: 'compass', at: 'rail',
-    text: '一键生成、导入导出、分享、教程、主题和设置都在这里。带小红点的是你还没用过的功能，用过一次红点就会消失。' },
+    text: '用「导出」保存提示词组，「导入」恢复备份，「分享」生成分享码。遇到灰色操作按钮也可以点一下，看看还缺哪一步。' },
+  { title: '按需连接 AI', icon: 'gear', at: 'settings',
+    text: '手写和整理提示词不需要 AI。要翻译或生成，先填可信服务的 API 地址、Key 和模型名，再点「测试连接」。看图另需支持图片的模型。' },
+  { title: '从图片找回提示词', icon: 'camera', at: 'reverse',
+    text: '选择原图，先读图内参数；没有参数时，可用看图模型推测画面描述。AI 反推不一定能还原原词。' },
+  { title: '浏览与发布作品', icon: 'speech', at: 'community',
+    text: '在公共区浏览他人的作品。要投稿，先打开自己的提示词组，点「发布作品」，预览并确认没有私人信息再发布。' },
   { title: '一键生成提示词', icon: 'sparkles', at: 'gen',
     text: '用一句话描述想要的画面，或者丢一张参考图，AI 会写出完整的提示词组（标签 / 自然语言 / 标签+自然语言 / GBC 都行）。先在「设置」里填好 API。' },
   { title: '提示词库', icon: 'bookmark', at: 'library',
@@ -21,9 +27,11 @@ const STEPS: Step[] = [
   { title: '先打开一组提示词', icon: 'tag', at: 'empty',
     text: '在提示词库里选一组，或点「新建空白组」手动写标签，不用接 AI。打开后就能编辑、复制和保存返图，再点「教程」可以查看这些操作。' },
   { title: '编辑标签', icon: 'tag', at: 'editor',
-    text: '中间是当前提示词组。双击标签改中英文和权重，拖动排序或换分区。顶部的按钮可以翻译、AI 改写、画框布局和复制。' },
+    text: '输入 cat, sunset 后按回车，或点「编辑原文」粘贴整段。双击改词，＋/− 调权重。点「批量编辑」后可扫选多个标签一起改。' },
+  { title: '给画面安排位置', icon: 'ruler', at: 'layout',
+    text: '要指定角色或文字的位置，点「画框布局」，在画布上拖出区域，按编号填写内容，再按模型选择 MOSS JSON、GBC 或 ComfyUI 工作流。' },
   { title: '复制去跑图', icon: 'clipboard', at: 'copy',
-    text: '点「复制」把提示词粘到 SD / ComfyUI / MOSS 里出图。复制过的组会自动标成「跑过」。' },
+    text: '点「复制提示词」保留分段，或点「单行」去掉标题。填过负向提示词后，可用「正负向」一起复制，再粘到绘图工具。' },
   { title: '返图和 AI 工具', icon: 'picture', at: 'aside',
     text: '出图后把图片拖进右侧「返图」，就会标成「已出图」，还能读出图里的参数。AI 工具可以按一句话修改提示词、看图点评。' },
   { title: '准备好啦！', icon: 'party', art: '/art/done.webp',
@@ -97,7 +105,7 @@ const cardStyle = computed(() => {
       <img v-if="step.art" :src="step.art" class="tour-art" alt="" />
       <div class="tour-title"><Icon :name="step.icon" :size="26" /><b>{{ step.title }}</b></div>
       <p>{{ step.text }}</p>
-      <div class="tour-dots"><span v-for="(_, k) in steps" :key="k" :class="{ on: k === i }" @click="i = k" /></div>
+      <div class="tour-dots"><span v-for="(item, k) in steps" :key="k" :title="item.title" :class="{ on: k === i }" @click="i = k" /></div>
       <div class="row wrap">
         <button class="ghost sm" @click="emit('close')">跳过</button>
         <button v-if="i === steps.length - 1" class="ghost sm" @click="emit('manual'); emit('close')"><Icon name="book" /> 打开手册</button>

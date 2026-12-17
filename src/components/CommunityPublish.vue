@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { doc } from '../lib/store'
 import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/types'
 import { anonymousName, makePreview, positive, publicPost, sendPost, type Post } from '../lib/community'
-import { pinnedName } from '../lib/community'
+import { communityOrigin, pinnedName } from '../lib/community'
 import PinAuthor from './PinAuthor.vue'
 import { draftFields, maxBytes, maxWithPreview, previewBytes } from '../../community/protocol'
 import { getImage, imageCache } from '../lib/imagedb'
@@ -71,6 +71,23 @@ const preview = computed(() => {
   try { return { post: publicPost({ ...text.value.post, preview, extras: extras.length ? extras : undefined }) } }
   catch (e) { return { error: (e as Error).message } }
 })
+const reviewGuide = computed(() => {
+  try { communityOrigin(props.endpoint) } catch {
+    return { reason: '请先在连接设置中保存可信的社区地址。', target: '[aria-label="连接设置"]' }
+  }
+  const reason = preview.value.post ? '' : preview.value.error
+  if (reason.includes('昵称')) return { reason, target: '.publisher [aria-label="匿名昵称"]' }
+  if (reason.includes('标题')) return { reason: '请填写公开标题（1–80 字符）。', target: '.publisher [aria-label="公开标题"]' }
+  if (reason.includes('分级')) return { reason, target: '.publisher .ratings' }
+  const field = fields.find(f => reason.includes(f.label) || reason.startsWith(f.key + ' '))
+  if (field) return { reason: reason.replace(field.key, field.label), target: `.publisher [data-param="${field.key}"]` }
+  if (reason && !text.value.post) return { reason: `${reason}。请更换组或返回本地修改。`, target: '.publisher .chosen' }
+  return { reason, target: images.value.length ? '.publisher .art' : '.publisher .chosen' }
+})
+const publishGuide = computed(() => reviewGuide.value.reason ? reviewGuide.value : {
+  reason: confirmed.value ? '' : '请核对公开预览、分级与分享权限，同意后手动勾选发布声明。', target: '.publisher .consent input',
+})
+const fullMedia = { reason: '最多附 4 张返图，请先在预览中移除一张。', target: '.publisher .art .danger' }
 
 const mediaEdited = ref(false)
 const edited = computed(() => !!selected.value && (confirmed.value || mediaEdited.value || !!filled.value.length ||
@@ -197,7 +214,7 @@ async function choose(added: Source[], automatic = false) {
 }
 async function publish() {
   const post = preview.value.post
-  if (!confirmed.value || !selected.value || !post || !props.endpoint || locked.value) return
+  if (!confirmed.value || !selected.value || !post || !props.endpoint || locked.value || reviewGuide.value.reason) return
   action.value = 'post'
   error.value = ''
   try {
@@ -211,6 +228,7 @@ async function publish() {
 <template>
   <div class="publisher">
     <section class="library" aria-label="选择本地提示词组">
+      <p class="guide-note">选一个非空组 → 核对标题、分级和返图 → 检查公开预览，勾选声明后发布。只发文字可移除全部返图。</p>
       <div class="line"><h3>选择提示词组</h3><small>{{ matches.length }} / {{ doc.sets.length }} 组</small></div>
       <div class="line">
         <input v-model="query" type="search" aria-label="搜索本地提示词组" placeholder="搜索组名、目录、标签或提示词" />
@@ -221,7 +239,8 @@ async function publish() {
       </div>
       <div v-if="visible.length" class="groups">
         <button v-for="s in visible" :key="s.id" class="group" :aria-pressed="selectedId === s.id"
-          :disabled="!s.tags.length || action === 'post' || !!published" :title="[s.folder, s.name].filter(Boolean).join(' / ')" @click="selectGroup(s)">
+          v-guide="{ reason: s.tags.length ? '' : '空组无法发布，请选择其他组或回本地添加提示词。', target: '.publisher .library input' }"
+          :disabled="action === 'post' || !!published" :title="[s.folder, s.name].filter(Boolean).join(' / ')" @click="selectGroup(s)">
           <img v-if="thumbnail(s.shots?.[0]?.id)" :src="thumbnail(s.shots?.[0]?.id)" loading="lazy" alt="" />
           <span v-else class="placeholder" aria-hidden="true">{{ s.shots?.length ? '图' : 'Aa' }}</span>
           <span class="description">
@@ -258,7 +277,8 @@ async function publish() {
         <div>
           <div class="caption">内容分级 <small>不能低于本地分级，请同时考虑返图。</small></div>
           <div class="ratings" role="group" aria-label="发布分级">
-            <button v-for="(c,i) in CATEGORIES" :key="c" :disabled="locked || i < minimum" :aria-pressed="level === c" @click="level = c">
+            <button v-for="(c,i) in CATEGORIES" :key="c" :disabled="locked" :aria-pressed="level === c" @click="i >= minimum && (level = c)"
+              v-guide="{ reason: i < minimum ? `不能低于本地分级「${RATING_LABEL[CATEGORIES[minimum]]}」。` : '', target: '.publisher .ratings [aria-pressed=true]' }">
               {{ RATING_LABEL[c] }} <small>{{ c }}</small>
             </button>
           </div>
@@ -271,7 +291,8 @@ async function publish() {
           </div>
           <small v-if="selected.shots?.length">默认选取前 4 张，点击缩略图可取消或补选，在预览中调整顺序。</small>
           <div v-if="selected.shots?.length" class="strip" aria-label="当前组返图">
-            <button v-for="(shot,i) in selected.shots" :key="shot.id" :disabled="locked || (images.length === 4 && shotIndex(shot.id) < 0)" :aria-pressed="shotIndex(shot.id) >= 0"
+            <button v-for="(shot,i) in selected.shots" :key="shot.id" :disabled="locked" :aria-pressed="shotIndex(shot.id) >= 0"
+              v-guide="images.length === 4 && shotIndex(shot.id) < 0 ? fullMedia : { reason: '' }"
               :aria-label="`选择当前组返图 ${i + 1}`" @click="toggle(shot.id)">
               <img v-if="thumbnail(shot.id)" :src="thumbnail(shot.id)" loading="lazy" alt="" />
               <small v-else>#{{ i + 1 }}</small>
@@ -279,7 +300,7 @@ async function publish() {
             </button>
           </div>
           <input ref="picker" type="file" multiple hidden accept="image/png,image/jpeg,image/webp" :disabled="locked" @change="fromFile" />
-          <button class="pick" :disabled="locked || images.length === 4" @click="picker?.click()">
+          <button class="pick" :disabled="locked" v-guide="images.length === 4 ? fullMedia : { reason: '' }" @click="picker?.click()">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m3 16 5-5 5 5 3-3 5 5"/><circle cx="15.5" cy="8.5" r="1"/></svg>
             从本地选择图片（可多选）
           </button>
@@ -290,9 +311,9 @@ async function publish() {
           <small>只公开手动填写的参数。请勿填写本地路径或密钥。</small>
           <div class="fields">
             <label v-for="field in fields" :key="field.key">{{ field.label }}
-              <input v-model="params[field.key]" :placeholder="field.hint" :disabled="locked" />
+              <input v-model="params[field.key]" :data-param="field.key" :placeholder="field.hint" :disabled="locked" />
             </label>
-            <button :disabled="locked || !filled.length" @click="params = {}">清空参数</button>
+            <button :disabled="locked" v-guide="{ reason: filled.length ? '' : '尚未填写参数，无需清空。', target: '.publisher .fields input' }" @click="params = {}">清空参数</button>
           </div>
         </details>
       </section>
@@ -310,7 +331,7 @@ async function publish() {
             <template v-if="preview.post.negative"><small>负面词</small><pre>{{ preview.post.negative }}</pre></template>
           </div>
         </template>
-        <p v-else role="alert">{{ preview.error }}</p>
+        <p v-else role="alert">{{ reviewGuide.reason }}</p>
         <div v-if="images.length" class="art">
           <div v-for="(image, i) in images" :key="i" class="frame">
             <img :src="image.url" :alt="`将公开的压缩返图 ${i + 1}`" />
@@ -336,10 +357,10 @@ async function publish() {
           <small>将公开昵称、标题、分级、提示词（含权重和分段名）、负面词{{ filled.length ? `、手填的 ${filled.length} 项生成参数` : '' }}{{ images.length ? `和 ${images.length} 张返图` : '，不附图' }}。不发送翻译、备注、目录、历史或设置。昵称未经身份验证。</small>
           <div class="consent">
             <label>
-              <input v-model="confirmed" type="checkbox" :disabled="locked || !preview.post || !endpoint" />
+              <input v-model="confirmed" type="checkbox" :disabled="locked" v-guide="reviewGuide" />
               <span>我已核对分级、分享权限和敏感信息，同意通过 <bdi>{{ endpoint || '社区服务' }}</bdi> 公开发布到 GitHub Issues，<strong>无法自行撤回</strong>。</span>
             </label>
-            <button class="primary" :disabled="!confirmed || locked || !endpoint || !preview.post" @click="publish">
+            <button class="primary" :disabled="locked" v-guide="publishGuide" @click="publish">
               {{ action === 'post' ? '发布中…' : '确认公开发布' }}
             </button>
           </div>

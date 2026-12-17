@@ -126,12 +126,13 @@ const pct = (v: number) => `${v * 100}%`
 </script>
 
 <template>
-  <div ref="box" class="bbox-canvas" :style="{ aspectRatio: ratio, width, ...gridBg }" @pointerdown="onDown">
+  <div ref="box" class="bbox-canvas" tabindex="-1" title="按住并拖动空白处画框" :style="{ aspectRatio: ratio, width, ...gridBg }" @pointerdown="onDown">
     <img v-if="background" :src="background" class="bbox-bg" draggable="false" />
     <div
       v-for="(r, i) in regions"
       :key="r.id"
       class="bbox"
+      title="拖动移动，选中后拖白色角点缩放"
       :class="{ on: r.id === selected }"
       :style="{ left: pct(r.x), top: pct(r.y), width: pct(r.w), height: pct(r.h), borderColor: color(i), background: color(i).replace(')', ' / .14)') }"
       @pointerdown="onBoxDown(r, $event)"

@@ -70,18 +70,19 @@ function bump(delta: number) {
 </script>
 
 <template>
-  <div class="tag-chip" :class="{ editing: editing !== 'none' }" :title="tag.en + (tag.zh ? '  →  ' + tag.zh : '')">
+  <div class="tag-chip" :class="{ editing: editing !== 'none' }" :title="tag.en + (tag.zh ? '  →  ' + tag.zh : '') + '\n双击修改，拖动排序'">
     <span v-if="tag.weight !== 1" class="w">{{ tag.weight }}</span>
     <template v-for="k in (['en', 'zh'] as const)" :key="k">
       <textarea v-if="editing === k" :ref="setBox" v-model="tag[k]" class="chip-edit" rows="1"
+        :title="k === 'en' ? '回车确认，Esc 取消。清空英文会删除标签。' : '回车确认，Esc 取消。新译文会记入词典。'"
         :placeholder="k === 'zh' ? '中文' : 'english tag'" draggable="false"
         @input="fit" @blur="commit" @keydown.enter.exact.prevent="commit" @keydown.esc.prevent="cancel"
         @dragstart.stop.prevent @pointerdown.stop />
       <span v-else :class="k" @dblclick="startEdit(k)">{{ tag[k] || (k === 'en' ? '…' : '（未译）') }}</span>
     </template>
     <div class="chip-ctl">
-      <button class="ghost" title="降低权重" @click="bump(-0.1)">−</button>
-      <button class="ghost" title="提高权重" @click="bump(0.1)">＋</button>
+      <button v-guide="{ reason: tag.weight <= 0.1 ? '已达到最低权重 0.1。' : '' }" class="ghost" title="降低权重 0.1" @click="bump(-0.1)">−</button>
+      <button v-guide="{ reason: tag.weight >= 2 ? '已达到最高权重 2。' : '' }" class="ghost" title="提高权重 0.1" @click="bump(0.1)">＋</button>
       <button class="ghost danger" title="删除" @click="emit('remove')">×</button>
     </div>
   </div>

@@ -18,6 +18,7 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'change'): void }>()
 function addRel() {
   const r = props.regions
+  if (r.length < 2 || !props.relations) return
   props.relations?.push({ ids: [r[0].id, r[1].id], text: '' })
   emit('change')
 }
@@ -87,6 +88,7 @@ function onKey(e: KeyboardEvent) {
 
 <template>
   <div tabindex="0" style="outline: none" @keydown="onKey">
+    <p class="guide-note">选画布比例或输入宽高 → 在空白处拖出框 → 按编号选类型、填写框内内容。关闭吸附可自由定位。</p>
     <div class="row" style="gap: 6px; flex-wrap: wrap; margin-bottom: 8px">
       <button v-for="(r, i) in RATIOS" :key="r[0]" :class="ratioIdx === i ? 'primary' : 'ghost'"
         style="padding: 2px 8px" @click="ratioIdx = i">{{ r[0] }}</button>
@@ -107,13 +109,13 @@ function onKey(e: KeyboardEvent) {
         </select>
       </label>
       <span class="spacer" />
-      <button class="ghost danger" @click="clearAll">清空</button>
+      <button v-guide="{ reason: regions.length || relations?.length ? '' : '画布已空。拖动画布空白处即可新建区域。', target: '.bbox-canvas' }" class="ghost danger" @click="clearAll">清空</button>
     </div>
 
     <BBoxEditor v-model:selected="selected" :regions="regions" :canvas="canvas" :grid="grid"
       :background="background" @change="emit('change')" />
-    <p class="muted" style="font-size: 12px; margin: 6px 0">
-      在空白处拖动画框；拖框移动，拖白色角点缩放；选中后按 Delete 删除。
+    <p v-if="regions.length" class="muted" style="font-size: 12px; margin: 6px 0">
+      拖框移动，拖白色角点缩放。选中后按 Delete 删除框及关联关系。
     </p>
 
     <div style="display: flex; flex-direction: column; gap: 6px">
@@ -137,7 +139,7 @@ function onKey(e: KeyboardEvent) {
         </select>
         <input v-if="r.kind === 'text'" v-model="r.desc" placeholder="气泡样式（可空）" style="width: 140px" @change="emit('change')" />
         <input v-model="r.text" :placeholder="r.kind === 'text' ? '要画出来的文字，例如：MOSS' : '框里有什么，例如：持剑少女 / 满月 / 倒塌的钟楼'" style="flex: 1" @change="emit('change')" />
-        <button class="ghost danger" style="padding: 0 6px" @click.stop="remove(r.id)">×</button>
+        <button class="ghost danger" :title="`删除 #${i + 1} 及其关系`" style="padding: 0 6px" @click.stop="remove(r.id)">×</button>
         <div v-if="gbc && r.kind !== 'text'" class="row" style="flex-basis: 100%; gap: 6px; padding-left: 28px">
           <input v-if="r.kind !== 'char'" v-model="r.label" placeholder="名称（如 umbrella）" style="width: 120px" title="GBC 里这个框的名字" @change="emit('change')" />
           <input v-model="r.tags" placeholder="这个框的标签，逗号分隔：动作、表情、服装、配饰…" style="flex: 1" title="GBC 每个框下面的 tags: 行" @change="emit('change')" />
@@ -148,8 +150,8 @@ function onKey(e: KeyboardEvent) {
     <div v-if="relations" style="display: flex; flex-direction: column; gap: 6px; margin-top: 8px">
       <div class="row" style="gap: 6px">
         <b style="font-size: 13px">框之间的关系</b>
-        <span class="muted" style="font-size: 12px">GBC 的 relation 行：谁对谁做什么、谁在谁前面</span>
-        <button class="ghost" style="margin-left: auto" :disabled="regions.length < 2" @click="addRel">+ 关系</button>
+        <span class="muted" style="font-size: 12px">选两个框，写下动作或前后位置。留空不输出到 GBC。</span>
+        <button class="ghost" style="margin-left: auto" v-guide="{ reason: regions.length < 2 ? '请先画出至少两个框，再添加框之间的关系。' : '', target: '.bbox-canvas' }" @click="addRel">+ 关系</button>
       </div>
       <div v-for="(rel, k) in relations" :key="k" class="row" style="gap: 6px">
         <select v-model="rel.ids[0]" style="width: auto" @change="emit('change')">
@@ -159,7 +161,7 @@ function onKey(e: KeyboardEvent) {
           <option v-for="(r, i) in regions" :key="r.id" :value="r.id">#{{ i + 1 }} {{ describeBox(r) }}</option>
         </select>
         <input v-model="rel.text" placeholder="例如：the girl holds the umbrella over the boy" style="flex: 1" @change="emit('change')" />
-        <button class="ghost danger" style="padding: 0 6px" @click="relations.splice(k, 1); emit('change')">×</button>
+        <button class="ghost danger" title="删除这条关系，保留两个框" style="padding: 0 6px" @click="relations.splice(k, 1); emit('change')">×</button>
       </div>
     </div>
   </div>

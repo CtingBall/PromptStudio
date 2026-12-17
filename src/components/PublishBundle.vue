@@ -5,9 +5,9 @@ import { getImage, imageCache } from '../lib/imagedb'
 import { prepareParts } from '../lib/partImages'
 import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/types'
 import { anonymousName, makePreview, positive, publicPost, sendPost } from '../lib/community'
-import { pinnedName } from '../lib/community'
+import { communityOrigin, pinnedName } from '../lib/community'
 import PinAuthor from './PinAuthor.vue'
-import { bundleLimit } from '../../community/protocol.ts'
+import { bundleLimit, publicGroup } from '../../community/protocol.ts'
 import { maxWithPreview, previewBytes } from '../../community/protocol'
 
 const props = defineProps<{ current?: PromptSet; endpoint: string }>()
@@ -120,6 +120,35 @@ const preview = computed(() => {
     ...(included.value ? { partImages: partImages.value } : {}) }) } }
   catch (e) { return { error: (e as Error).message } }
 })
+const reviewGuide = computed(() => {
+  try { communityOrigin(props.endpoint) } catch {
+    return { reason: '请先在连接设置中保存可信的社区地址。', target: '[aria-label="连接设置"]' }
+  }
+  if (selection.value.length < 2) return {
+    reason: `合集至少需要两组，请再选 ${2 - selection.value.length} 个非空组。`, target: '.bundle input[type=search]',
+  }
+  const reason = preview.value.error || ''
+  if (reason.includes('昵称')) return { reason, target: '.bundle [aria-label="匿名昵称"]' }
+  if (!title.value.trim()) return { reason: '请填写公开合集名（1–80 字符）。', target: '.bundle [aria-label="合集名"]' }
+  if (!text.value.post) {
+    for (const [i, item] of selection.value.entries()) {
+      const set = library.value.get(item.id)
+      const target = `.bundle .order article:nth-child(${i + 1})`
+      if (!set || (set.category && !CATEGORIES.includes(set.category))) return { reason, target }
+      try { publicGroup({ ...set, name: item.name }) } catch (e) {
+        const message = (e as Error).message
+        return message.includes('标题')
+          ? { reason: `请填写第 ${i + 1} 组公开名称（1–80 字符）。`, target: `${target} input` }
+          : { reason: `第 ${i + 1} 组：${message}。请移除或回本地修改。`, target }
+      }
+    }
+    if (reason.includes('标题')) return { reason, target: '.bundle [aria-label="合集名"]' }
+  }
+  return { reason, target: '.bundle .order' }
+})
+const publishGuide = computed(() => reviewGuide.value.reason ? reviewGuide.value : {
+  reason: confirmed.value ? '' : '请核对各组内容、分级与分享权限，同意后手动勾选发布声明。', target: '.bundle .consent input',
+})
 watch([preview, cover, () => props.endpoint], () => {
   confirmed.value = false
   error.value = ''
@@ -163,7 +192,7 @@ function removeCover() {
 }
 async function publish() {
   const post = preview.value.post
-  if (!confirmed.value || !post || !props.endpoint || coverLocked.value) return
+  if (!confirmed.value || !post || !props.endpoint || coverLocked.value || reviewGuide.value.reason) return
   action.value = 'post'
   error.value = ''
   try { published.value = await sendPost(props.endpoint, post) }
@@ -177,6 +206,7 @@ async function publish() {
   <div class="bundle">
     <div class="columns">
       <section>
+        <p class="guide-note">选 2–{{ bundleLimit }} 个非空组 → 填合集名、排顺序 → 核对各组图文和分级，勾选声明后公开发布。再次点击可取消选组。</p>
         <div class="row"><h3>本地提示词组</h3><small>找到 {{ matches.length }} 组</small></div>
         <div class="row">
           <input v-model="query" type="search" placeholder="搜索组名、目录、标签、提示词" aria-label="搜索本地组" />
@@ -186,7 +216,8 @@ async function publish() {
         </div>
         <div class="list">
           <button v-for="s in visible" :key="s.id" class="row option" :aria-pressed="selected.has(s.id)"
-            :disabled="locked || (!selected.has(s.id) && (!s.tags.length || selection.length >= bundleLimit))" @click="toggle(s)">
+            :disabled="locked" @click="toggle(s)"
+            v-guide="{ reason: selected.has(s.id) ? '' : !s.tags.length ? '空组无法发布，请选择其他组或回本地添加提示词。' : selection.length >= bundleLimit ? `已选满 ${bundleLimit} 组，请先移除一组。` : '', target: s.tags.length ? '.bundle .order' : '.bundle input[type=search]' }">
             <span>{{ selected.has(s.id) ? '✓' : '＋' }}</span>
             <img v-if="thumbnail(s.shots?.[0]?.id)" class="thumb" :src="thumbnail(s.shots?.[0]?.id)" loading="lazy" alt="首张返图" />
             <span class="label">{{ s.name || '未命名' }}<small v-if="s.folder">{{ s.folder }}</small></span>
@@ -239,9 +270,10 @@ async function publish() {
         </div>
         <small>合集分级不能低于所选组的最高分级，请同时考虑返图和封面。</small>
         <div class="row ratings" role="group" aria-label="合集分级">
-          <button v-for="(c,i) in CATEGORIES" :key="c" :disabled="locked || i < minimum" :aria-pressed="category === c" @click="requested = c">{{ RATING_LABEL[c] }}</button>
+          <button v-for="(c,i) in CATEGORIES" :key="c" :disabled="locked" :aria-pressed="category === c" @click="i >= minimum && (requested = c)"
+            v-guide="{ reason: i < minimum ? `所选组中最高分级为「${RATING_LABEL[CATEGORIES[minimum]]}」，合集不能低于此级。` : '', target: '.bundle .ratings [aria-pressed=true]' }">{{ RATING_LABEL[c] }}</button>
         </div>
-        <p v-if="preview.error" role="status">{{ preview.error }}</p>
+        <p v-if="reviewGuide.reason" role="status">{{ reviewGuide.reason }}</p>
         <p v-if="preview.post && missing.length" role="alert">第 {{ missing.join('、') }} 组返图不可用或超出容量，将仅发布文字。可移除封面或减少其他配图。</p>
         <details v-if="preview.post"><summary>查看实际发送的全部字段</summary><pre>{{ JSON.stringify(preview.post, null, 2) }}</pre></details>
       </section>
@@ -252,10 +284,10 @@ async function publish() {
         <template v-else>
           <small>将公开昵称、合集名、分级、全部所选组的公开名称、正负面词（含权重、分段名）{{ included ? `、${included} 张返图` : preview.post && !cover ? '，不附图' : '' }}{{ cover ? '、独立封面' : '' }}。不发送翻译、备注、目录、历史和设置。昵称未经验证。</small>
           <div class="row consent">
-            <label><input v-model="confirmed" type="checkbox" :disabled="coverLocked || !preview.post || !endpoint" />
+            <label><input v-model="confirmed" type="checkbox" :disabled="coverLocked || preparing" v-guide="reviewGuide" />
               <span>我已核对分享权限、分级与隐私，同意通过 <bdi>{{ endpoint || '社区服务' }}</bdi> 公开发布到 GitHub Issues，<strong>无法自行撤回</strong>。</span>
             </label>
-            <button class="primary" :disabled="!confirmed || coverLocked || !endpoint || !preview.post" @click="publish">{{ action === 'post' ? '发布中…' : '确认公开发布合集' }}</button>
+            <button class="primary" :disabled="coverLocked || preparing" v-guide="publishGuide" @click="publish">{{ action === 'post' ? '发布中…' : '确认公开发布合集' }}</button>
           </div>
         </template>
       </footer>

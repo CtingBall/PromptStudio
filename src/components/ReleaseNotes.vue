@@ -21,8 +21,8 @@ onMounted(() => {
         <button class="dismiss" aria-label="关闭公告" @click="dialog?.close()">×</button>
       </header>
       <div class="story">
-        <h2 id="release-title">选好提示词，自动带上返图</h2>
-        <p>有图发图文，无图发文字。发布前请核对预览、分级和隐私。</p>
+        <h2 id="release-title">不知道下一步？点问号按钮</h2>
+        <p>遇到带问号的虚线按钮，点一下就能查看还缺什么。补齐后再点一次，才会执行操作。</p>
         <div class="prints">
           <figure v-for="work in folio.slice(0, 3)" :key="work.name">
             <img :src="work.art" alt="" />
@@ -31,15 +31,15 @@ onMounted(() => {
         </div>
         <div class="features">
           <div>
-            <strong><Icon name="star" />直接选组</strong>
-            <p>在发布页搜索、切换本地组。默认附前 4 张返图，可调整顺序或全部移除。</p>
+            <strong><Icon name="star" />找到漏填的地方</strong>
+            <p>发布时漏填标题或忘记勾选声明？点发布即可定位，不会替你勾选或提交。</p>
           </div>
           <div>
-            <strong><Icon name="picture" />多图与公开合集</strong>
-            <p>合集默认附各组首张返图，可逐组取消。图文合计不超过 64 KB，注意检查缺图提示。</p>
+            <strong><Icon name="picture" />边用边学</strong>
+            <p>编辑标签、生成变体、画框和导入导出时，都能在操作区查看提示。</p>
           </div>
         </div>
-        <p class="recap"><b>主页快捷发布</b> 点击组名旁的「＋ 发布作品」，发布后可按编号查看投稿。</p>
+        <p class="recap"><b>键盘操作</b> 用 Tab 选中带问号的按钮，按回车也能查看提示。</p>
       </div>
       <footer>
         <button class="ghost" @click="dialog?.close()">继续创作</button>

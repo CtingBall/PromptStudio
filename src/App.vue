@@ -22,6 +22,7 @@ import {
 } from './lib/store'
 import { translateTags } from './lib/translate'
 import { chat } from './lib/grok'
+import { aiReason } from './lib/guide'
 import { tagsFromPrompt, groupTags } from './lib/tags'
 import { lookup, snapshot, fmtDate } from './lib/store'
 import HistoryDialog from './components/HistoryDialog.vue'
@@ -62,10 +63,22 @@ function closeTour() { showTour.value = false; localStorage.setItem('ps-tour', T
 const themeLabel = computed(() => THEMES.find((t) => t.id === ui.theme)?.label || '')
 function nextTheme() { const k = THEMES.findIndex((t) => t.id === ui.theme); ui.theme = THEMES[(k + 1) % THEMES.length].id; markUsed('theme') }
 function route(t: AiTask) { return (doc.settings.routes ||= {})[t] ||= {} }
+function connectionGuide(task?: AiTask) {
+  const s = doc.settings
+  const override = task && s.routes?.[task]
+  for (const field of ['baseUrl', 'apiKey', 'model'] as const) {
+    if (override?.[field]?.trim() || s[field]?.trim()) continue
+    const label = { baseUrl: 'API 地址', apiKey: 'API Key', model: '模型名称' }[field]
+    return { reason: `请先填写${label}，再测试连接。`, target: `#${task || 'main'}-${field}` }
+  }
+  return { reason: '' }
+}
 function testRoute(t: AiTask) { testTask.value = t; testConn().finally(() => (testTask.value = '')) }
 const testMsg = ref('')
 const testOk = ref(false)
 async function testConn() {
+  const guide = connectionGuide(testTask.value || undefined)
+  if (guide.reason) { testOk.value = false; testMsg.value = guide.reason; return }
   testing.value = true
   testMsg.value = ''
   try {
@@ -178,6 +191,7 @@ function onAddTag() {
   if (!set) return
   const seen = new Set(set.tags.map((t) => t.en.toLowerCase()))
   const parts = newTagText.value.split(/[,，\n]/).map((t) => t.trim()).filter(Boolean)
+  if (!parts.length) return flash('先输入标签，多个标签用逗号分隔。')
   let skipped = 0
   for (const p of parts) {
     const k = p.toLowerCase()
@@ -214,6 +228,7 @@ async function translateMissing(silent = false) {
   if (busyMsg.value) { if (!silent) flash('正在执行：' + busyMsg.value); return }
   const pending = set.tags.filter((t) => t.en && !t.zh)
   if (!pending.length) { if (!silent) flash('没有需要翻译的标签'); return }
+  if (translationGuide.value.reason) { if (!silent) flash(translationGuide.value.reason); return }
   busyMsg.value = `翻译 ${pending.length} 个标签…`
   try {
     const map = await translateTags(settings().model, pending.map((t) => t.en))
@@ -234,6 +249,7 @@ const CHUNK = 60
 async function retranslateAll() {
   const set = current.value
   if (!set || !set.tags.length) return
+  if (translationGuide.value.reason) return flash(translationGuide.value.reason)
   if (busyMsg.value) { flash('正在执行：' + busyMsg.value); return }
   if (!confirm(`重新翻译全部 ${set.tags.length} 个标签？会覆盖现有中文（可撤销一次）。`)) return
   snapshotTags(set, '全部重翻')
@@ -281,7 +297,25 @@ const sectionNames = computed(() => [...new Set((current.value?.tags || []).map(
 // ---- tag bulk ops ----
 const tagMode = ref(false)
 const tagSel = ref<string[]>([])
+const tagGuide = computed(() => ({
+  reason: current.value?.tags.length ? '' : ui.tagsOpen ? '请先在下方添加标签，或用「编辑原文」粘贴提示词。' : '请先展开「标签」并添加词条。',
+  target: ui.tagsOpen ? '#tag-input' : '#tags-toggle',
+}))
+const selectionGuide = computed(() => tagGuide.value.reason ? tagGuide.value : {
+  reason: tagSel.value.length ? '' : '请先点选或按住鼠标扫选标签，也可以点「全选」。', target: '#all-tags',
+})
+const negativeGuide = computed(() => ({ reason: current.value?.negative.trim() ? '' : '请先在「负向提示词」里填写要避免的内容。', target: '#negative-input' }))
+const translationGuide = computed(() => {
+  if (tagGuide.value.reason) return tagGuide.value
+  return { reason: aiReason('translate'), target: '#settings-button' }
+})
+const boxGuide = computed(() => ({ reason: current.value?.regions?.length ? '' : '请先在下方画布拖出一个框，再按编号填写内容。', target: '.bbox-canvas' }))
 watch(selectedId, () => { tagSel.value = []; showLayout.value = !!current.value?.regions?.length })
+watch(() => current.value?.tags.map(t => t.id), ids => {
+  if (!tagSel.value.length) return
+  const live = new Set(ids)
+  tagSel.value = tagSel.value.filter(id => live.has(id))
+})
 // opening a set marks it 看过 (status shown in the list)
 watch(current, (s) => markSeen(s), { immediate: true })
 const tagDs = useDragSelect()
@@ -346,10 +380,12 @@ function bulkMoveSection() {
 }
 const bulkWeight = ref(1)
 function bulkSetWeight() {
+  if (!tagSel.value.length) return
   for (const t of selectedTags()) t.weight = Math.min(2, Math.max(0.1, bulkWeight.value || 1))
   current.value && touch(current.value)
 }
 function bulkBump(d: number) {
+  if (!tagSel.value.length) return
   for (const t of selectedTags()) t.weight = Math.min(2, Math.max(0.1, Math.round((t.weight + d) * 100) / 100))
   current.value && touch(current.value)
 }
@@ -426,6 +462,7 @@ function onGroupDrop(to: number) {
   touch(set)
 }
 function moveGroup(gi: number, d: number) {
+  if (gi + d < 0 || gi + d >= groups.value.length) return
   dragGroup = gi
   onGroupDrop(gi + d)
 }
@@ -474,7 +511,7 @@ function bboxJson(s: PromptSet): string {
 }
 async function copyBboxes() {
   const s = current.value
-  if (!s) return
+  if (!s?.regions?.length) return
   try {
     await navigator.clipboard.writeText(bboxJson(s))
     markCopied(s); burstHere()
@@ -521,7 +558,7 @@ async function checkUpdate() {
 
 async function copyGbc() {
   const s = current.value
-  if (!s) return
+  if (!s || (!s.tags.length && !s.regions?.length)) return
   try {
     await navigator.clipboard.writeText(gbcText(s, settings().gbcTail ?? DEFAULT_GBC_TAIL))
     markCopied(s); burstHere()
@@ -532,7 +569,7 @@ async function copyGbc() {
 }
 async function copyMoss() {
   const s = current.value
-  if (!s) return
+  if (!s || (!s.tags.length && !s.regions?.length)) return
   try {
     await navigator.clipboard.writeText(mossJson(s, promptText(s, false), doc.settings.firstLine || ''))
     markCopied(s); burstHere()
@@ -544,7 +581,7 @@ async function copyMoss() {
 }
 async function copyComfy() {
   const s = current.value
-  if (!s) return
+  if (!s?.regions?.length) return
   try {
     await navigator.clipboard.writeText(elementsJson(s))
     markCopied(s); burstHere()
@@ -578,7 +615,7 @@ function pickTemplate(): Promise<boolean> {
 }
 async function exportComfy(change = false) {
   const s = current.value
-  if (!s) return
+  if (!s || (!change && !s.regions?.length)) return
   if ((change || !comfyTpl.value) && !(await pickTemplate())) return
   if (change) { flash('模板已更换：' + comfyTpl.value!.name); return }
   try {
@@ -649,8 +686,8 @@ function clampMaxImages() {
     <div class="body">
       <nav class="rail" data-tour="rail">
         <button class="rail-brand" title="千夏绘卷 Chinatsu Scroll" @click="tapVer"><img src="/art/avatar-sm.webp" alt="" /></button>
-        <button class="rail-btn hot" title="读取图内参数或用 AI 反推" @click="panel = 'reverse'"><Icon name="camera" /><span>图片反推</span></button>
-        <button class="rail-btn" title="浏览与匿名投稿" @click="panel = 'community'"><Icon name="speech" /><span>公共区</span></button>
+        <button class="rail-btn hot" data-tour="reverse" title="读取图内参数或用 AI 反推" @click="panel = 'reverse'"><Icon name="camera" /><span>图片反推</span></button>
+        <button class="rail-btn" data-tour="community" title="浏览与匿名投稿" @click="panel = 'community'"><Icon name="speech" /><span>公共区</span></button>
         <button class="rail-btn hot" data-tour="gen" title="用一句话或参考图让 AI 写一整组提示词" @click="openGen('theme')">
           <Icon name="sparkles" /><span>一键生成</span><i v-if="isNew('gen')" class="dot" /></button>
         <button class="rail-btn" title="导入提示词组 / 备份文件" @click="openXfer('import')"><Icon name="import" /><span>导入</span></button>
@@ -662,7 +699,7 @@ function clampMaxImages() {
         <span class="spacer" />
         <button class="rail-btn" :title="'主题：' + themeLabel + '（点击切换）'" @click="nextTheme"><Icon :name="ui.theme === 'light' ? 'sun' : ui.theme === 'sakura' ? 'sakura' : 'moon'" /><span>{{ themeLabel }}</span><i v-if="isNew('theme')" class="dot" /></button>
         <button class="rail-btn" :title="ui.asideOpen ? '收起右侧返图/AI 面板' : '展开右侧返图/AI 面板'" @click="ui.asideOpen = !ui.asideOpen"><Icon name="picture" /><span>{{ ui.asideOpen ? '收起返图' : '返图/AI' }}</span></button>
-        <button class="rail-btn" title="设置（API、外观、数据）" @click="showSettings = true"><Icon name="gear" /><span>设置</span><i v-if="!doc.settings.apiKey" class="dot" title="还没填 API Key" /></button>
+        <button id="settings-button" data-tour="settings" class="rail-btn" title="设置（API、外观、数据）" @click="showSettings = true"><Icon name="gear" /><span>设置</span><i v-if="!doc.settings.apiKey" class="dot" title="还没填 API Key" /></button>
         <button class="rail-ver ghost" style="cursor: pointer; padding-inline: 4px" title="重看版本公告" @click="showRelease = true">公告<br />V{{ APP_VERSION }}</button>
       </nav>
       <Sidebar ref="sidebar" v-model:selected="selectedId" @toast="flash" @export="openXfer('export', $event)" />
@@ -679,7 +716,7 @@ function clampMaxImages() {
             <div class="row">
               <button class="ghost icon-btn" :class="{ fav: current.favorite }" title="收藏"
                 @click="current.favorite = !current.favorite; touch(current!)"><Icon name="star" :class="{ off: !current.favorite }" /></button>
-              <input v-model="current.name" class="title-input" @change="touch(current!)" />
+              <input v-model="current.name" class="title-input" title="点击修改组名，改动自动保存" @change="touch(current!)" />
               <button title="预览并发布当前组到公共区" @click="panel='publish'">＋ 发布作品</button>
             </div>
             <div class="row wrap hero-meta">
@@ -693,14 +730,14 @@ function clampMaxImages() {
               <input v-model="current.folder" class="sm" list="folder-list" placeholder="文件夹，如 角色/hanabi" style="width: 170px" @change="touch(current!)" />
               <datalist id="folder-list"><option v-for="f in folders" :key="f" :value="f" /></datalist>
               <span v-for="l in current.labels || []" :key="l" class="pill on" title="点击移除" @click="dropLabel(l)">{{ l }} ×</span>
-              <input v-model="labelText" class="sm" placeholder="＋标签，回车添加" style="width: 120px" @keydown.enter="!$event.isComposing && addLabel()" />
+              <input v-model="labelText" class="sm" title="用于筛选这组提示词，不参与出图；多个标签用逗号分隔" placeholder="＋组标签，回车" style="width: 120px" @keydown.enter="!$event.isComposing && addLabel()" />
             </div>
           </div>
           <div class="hero-act">
-            <button class="primary big" data-tour="copy" title="复制分段提示词，拿去跑图（会标记为「跑过」）" @click="copyPrompt(true)"><Icon name="clipboard" /> 复制提示词</button>
+            <button v-guide="tagGuide" class="primary big" data-tour="copy" title="复制分段提示词，拿去跑图（会标记为「跑过」）" @click="copyPrompt(true)"><Icon name="clipboard" /> 复制提示词</button>
             <div class="btn-group">
-              <button title="复制成一行，没有分段标题" @click="copyPrompt(false)">单行</button>
-              <button :disabled="!current.negative.trim()" @click="copyPair">正负向</button>
+              <button v-guide="tagGuide" title="复制成一行，没有分段标题" @click="copyPrompt(false)">单行</button>
+              <button v-guide="current.negative.trim() ? null : tagGuide" title="一起复制正向与负向提示词，留空的部分会跳过" @click="copyPair">正负向</button>
               <button :title="'AI 修改或批量操作前自动保存，最多 15 个'" @click="showHistory = true; markUsed('history')"><Icon name="history" /> 历史{{ current.history?.length ? ' ' + current.history.length : '' }}</button>
               <button title="创建组副本" aria-label="创建组副本" @click="dupSet(current.id)"><Icon name="copy" /></button>
               <button class="danger" title="删除这一组" @click="delSet(current)"><Icon name="trash" /></button>
@@ -710,43 +747,45 @@ function clampMaxImages() {
 
         <section class="section">
           <div class="section-head">
-            <button class="collapse-btn" :title="ui.tagsOpen ? '收起标签' : '展开标签'" @click="ui.tagsOpen = !ui.tagsOpen">{{ ui.tagsOpen ? '▾' : '▸' }}</button>
+            <button id="tags-toggle" class="collapse-btn" :title="ui.tagsOpen ? '收起标签' : '展开标签'" @click="ui.tagsOpen = !ui.tagsOpen">{{ ui.tagsOpen ? '▾' : '▸' }}</button>
             <h4 style="cursor: pointer" @click="ui.tagsOpen = !ui.tagsOpen"><Icon name="tag" /> 标签</h4>
             <span class="badge">{{ current.tags.length }}</span>
             <span v-if="untranslated" class="badge warn" title="还没有中文翻译的标签">{{ untranslated }} 个未译</span>
             <span class="spacer" />
             <div class="btn-group">
-              <button :disabled="!!busyMsg" @click="translateMissing()"><Icon name="translate" /> 翻译未译</button>
-              <button :disabled="!!busyMsg" @click="retranslateAll">全部重翻</button>
+              <button v-guide="current.tags.length && !current.tags.some(t => t.en && !t.zh) ? { reason: '已有中文译文，如需覆盖请点「全部重翻」。' } : translationGuide" :disabled="!!busyMsg" title="只给缺少中文的标签补译" @click="translateMissing()"><Icon name="translate" /> 翻译未译</button>
+              <button v-guide="translationGuide" :disabled="!!busyMsg" title="覆盖已有中文译文，可撤销一次" @click="retranslateAll">全部重翻</button>
             </div>
             <button v-if="tagUndo && tagUndo.id === current.id && !busyMsg" class="ghost" @click="undoTags">↶ 撤销{{ tagUndo.label }}</button>
             <div class="btn-group">
-              <button @click="openRaw"><Icon name="pencil" /> 编辑原文</button>
-              <button @click="openGen('rewrite'); markUsed('rewrite')"><Icon name="wand" /> AI 改写格式<i v-if="isNew('rewrite')" class="dot" /></button>
-              <button :class="{ on: showLayout }" @click="ensureLayout(); markUsed('layout')"><Icon name="ruler" /> 画框布局<span v-if="current.regions?.length" class="badge" style="margin-left: 4px">{{ current.regions.length }}</span><i v-if="isNew('layout')" class="dot" /></button>
+              <button title="粘贴或修改整段提示词，再拆成标签" @click="openRaw"><Icon name="pencil" /> 编辑原文</button>
+              <button title="带入当前提示词，选目标格式后生成新组" @click="openGen('rewrite'); markUsed('rewrite')"><Icon name="wand" /> AI 改写格式<i v-if="isNew('rewrite')" class="dot" /></button>
+              <button data-tour="layout" title="在下方画布指定角色、物体或文字的位置" :class="{ on: showLayout }" @click="ensureLayout(); markUsed('layout')"><Icon name="ruler" /> 画框布局<span v-if="current.regions?.length" class="badge" style="margin-left: 4px">{{ current.regions.length }}</span><i v-if="isNew('layout')" class="dot" /></button>
             </div>
-            <button :class="tagMode ? 'primary' : ''" @click="tagMode = !tagMode; tagSel = []">
+            <button v-guide="tagMode ? { reason: '' } : tagGuide" :class="tagMode ? 'primary' : ''" @click="tagMode = !tagMode; tagSel = []; ui.tagsOpen = true">
               <Icon name="checklist" /> {{ tagMode ? '退出批量' : '批量编辑' }}</button>
           </div>
 
           <template v-if="ui.tagsOpen">
+          <p v-if="tagMode" class="guide-note">点选或按住鼠标扫选标签，再调权重、移动或复制。分区名留空可移出分区。</p>
+          <p v-else-if="!current.tags.length" class="guide-note">写下画面元素，如 cat, sunset，按回车添加。已有整段提示词？点「编辑原文」粘贴。</p>
           <div v-if="tagMode" class="toolbar" style="padding: 6px; background: var(--panel2); border-radius: 8px; margin-bottom: 6px">
             <div class="btn-group">
-              <button @click="selectAllTags">全选</button>
-              <button @click="invertTags">反选</button>
+              <button id="all-tags" v-guide="tagGuide" @click="selectAllTags">全选</button>
+              <button v-guide="tagGuide" @click="invertTags">反选</button>
             </div>
             <span class="muted">已选 {{ tagSel.length }}</span>
             <input v-model="bulkSection" list="sec-list" placeholder="分区名(空=无)" style="width: 130px" />
             <datalist id="sec-list"><option v-for="n in sectionNames" :key="n" :value="n" /></datalist>
-            <button @click="bulkMoveSection">移到分区</button>
+            <button v-guide="selectionGuide" @click="bulkMoveSection">移到分区</button>
             <div class="btn-group">
-              <button @click="bulkBump(-0.1)">权重−</button>
-              <button @click="bulkBump(0.1)">权重＋</button>
+              <button v-guide="selectionGuide" @click="bulkBump(-0.1)">权重−</button>
+              <button v-guide="selectionGuide" @click="bulkBump(0.1)">权重＋</button>
             </div>
             <input v-model.number="bulkWeight" type="number" step="0.1" min="0.1" max="2" style="width: 64px" />
-            <button @click="bulkSetWeight">设权重</button>
-            <button :disabled="!tagSel.length" @click="copyText(serializeTags(selectedTags(), false), '选中词条')">复制选中</button>
-            <button class="danger" @click="bulkDeleteTags">删除选中</button>
+            <button v-guide="selectionGuide" title="将选中标签统一设为左侧权重（0.1–2）" @click="bulkSetWeight">设权重</button>
+            <button v-guide="selectionGuide" @click="copyText(serializeTags(selectedTags(), false), '选中词条')">复制选中</button>
+            <button v-guide="selectionGuide" class="danger" @click="bulkDeleteTags">删除选中</button>
           </div>
 
           <div v-for="(g, gi) in groups" :key="gi" class="tag-group" @dragover.prevent @drop.prevent="onGroupAreaDrop(gi)">
@@ -758,8 +797,8 @@ function clampMaxImages() {
               <span class="badge">{{ g.tags.length }}</span>
               <span class="sec-btns">
                 <button class="ghost" @click.stop="copyText(serializeTags(g.tags, false), '本段')">复制本段</button>
-                <button class="ghost" title="上移" @click="moveGroup(gi, -1)">↑</button>
-                <button class="ghost" title="下移" @click="moveGroup(gi, 1)">↓</button>
+                <button v-guide="{ reason: gi === 0 ? '已是第一个分区。' : '' }" class="ghost" title="上移" @click="moveGroup(gi, -1)">↑</button>
+                <button v-guide="{ reason: gi === groups.length - 1 ? '已是最后一个分区。' : '' }" class="ghost" title="下移" @click="moveGroup(gi, 1)">↓</button>
                 <button v-if="tagMode" class="ghost" @click="selectGroup(g)">选本区</button>
               </span>
             </div>
@@ -775,10 +814,10 @@ function clampMaxImages() {
           </div>
 
           <div class="row" style="margin-top: 10px">
-            <input v-model="newTagText" placeholder="添加标签，可用逗号一次加多个…" style="flex: 1" @keydown.enter="!$event.isComposing && onAddTag()" />
-            <button class="primary" @click="onAddTag">添加</button>
+            <input id="tag-input" v-model="newTagText" placeholder="添加标签，可用逗号一次加多个…" style="flex: 1" @keydown.enter="!$event.isComposing && onAddTag()" />
+            <button v-guide="{ reason: /[^，,\s]/.test(newTagText) ? '' : '请先输入一个或多个标签，用逗号分隔。', target: '#tag-input' }" class="primary" @click="onAddTag">添加</button>
           </div>
-          <p class="hint">双击中/英文修改（输入框随内容变大，Enter 确认）；拖动标签排序或拖到其他分区；拖动分区标题调整顺序，双击标题改名。</p>
+          <p v-if="current.tags.length && !tagMode" class="hint">双击改词，回车确认，＋/− 调权重。拖动标签排序或换区；拖动分区标题排序，双击改名。</p>
           </template>
         </section>
 
@@ -787,21 +826,22 @@ function clampMaxImages() {
             <h4><Icon name="ruler" /> 画框布局（区域提示词）</h4>
             <span class="badge">{{ current.regions.length }} 个框</span>
             <span class="spacer" />
-            <button @click="copyBboxes">复制框坐标 JSON</button>
-            <button title="完整布局 JSON（含总描述和首行触发），直接当正向提示词用，不需要画框节点" @click="copyMoss">复制 MOSS JSON</button>
-            <button title="KohakuGBC 的 gbc.soft 文本：总描述 + 标签 + 每个框一行，直接当正向提示词用" @click="copyGbc">复制 GBC</button>
-            <button title="粘贴到 ComfyUI 一个文本节点，接到 Create Bounding Boxes 的 bboxes 输入" @click="copyComfy">复制给 ComfyUI</button>
-            <button class="primary" :title="comfyTpl ? '模板：' + comfyTpl.name : '首次需选择你的 MOSS 画框工作流 .json'" @click="exportComfy()">导出 ComfyUI 工作流</button>
+            <button v-guide="boxGuide" title="复制每个框的文字和坐标；在设置中切换坐标范围" @click="copyBboxes">复制框坐标 JSON</button>
+            <button v-guide="current.tags.length ? null : boxGuide" title="完整布局 JSON（含总描述和首行触发），直接当正向提示词用，不需要画框节点" @click="copyMoss">复制 MOSS JSON</button>
+            <button v-guide="current.tags.length ? null : boxGuide" title="KohakuGBC 的 gbc.soft 文本：总描述 + 标签 + 每个框一行，直接当正向提示词用" @click="copyGbc">复制 GBC</button>
+            <button v-guide="boxGuide" title="粘贴到 ComfyUI 一个文本节点，接到 Create Bounding Boxes 的 bboxes 输入" @click="copyComfy">复制给 ComfyUI</button>
+            <button v-guide="boxGuide" class="primary" :title="comfyTpl ? '模板：' + comfyTpl.name : '首次需选择你的 MOSS 画框工作流 .json'" @click="exportComfy()">导出 ComfyUI 工作流</button>
             <button v-if="comfyTpl" class="ghost" title="更换模板工作流" @click="exportComfy(true)">换模板</button>
             <button class="ghost" @click="showLayout = false">收起</button>
           </div>
+          <p class="guide-note">MOSS JSON 或 GBC 可直接粘到对应模型的正向提示词。导出工作流时，首次请选择含 Create Bounding Boxes 节点的 JSON。</p>
           <LayoutPanel :regions="current.regions" :canvas="current.canvas" :chars="current.chars"
             :gbc="isGbcSet" :relations="isGbcSet ? relsOf(current) : undefined" @change="touch(current!)" />
         </section>
 
         <section class="section">
-          <div class="section-head"><h4><Icon name="negative" /> 负向提示词</h4><span class="spacer" /><button :disabled="!current.negative.trim()" @click="copyText(current.negative, '负向提示词')">复制负向</button></div>
-          <textarea v-model="current.negative" rows="2" placeholder="nsfw, worst quality, bad anatomy…" @change="touch(current!)" />
+          <div class="section-head"><h4><Icon name="negative" /> 负向提示词</h4><span class="spacer" /><button v-guide="negativeGuide" @click="copyText(current.negative, '负向提示词')">复制负向</button></div>
+          <textarea id="negative-input" v-model="current.negative" rows="2" placeholder="填写不希望出现的内容，如 blurry, bad anatomy…" @change="touch(current!)" />
         </section>
 
         <section class="section">
@@ -809,7 +849,7 @@ function clampMaxImages() {
             <button class="collapse-btn" @click="showOut = !showOut">{{ showOut ? '▾' : '▸' }}</button>
             <h4 style="cursor: pointer" @click="showOut = !showOut"><Icon name="scroll" /> 正向提示词（输出预览）</h4>
             <span class="spacer" />
-            <button class="ghost" @click="copyPrompt(true)"><Icon name="clipboard" /> 复制</button>
+            <button v-guide="tagGuide" class="ghost" @click="copyPrompt(true)"><Icon name="clipboard" /> 复制</button>
           </div>
           <textarea v-if="showOut" class="out-box" :value="promptText(current)" rows="10" readonly />
         </section>
@@ -818,7 +858,7 @@ function clampMaxImages() {
         <div class="empty-card" data-tour="empty">
           <img src="/art/empty.webp" alt="" />
           <h3>还没有选中提示词组</h3>
-          <p class="muted">在左边选一组，或者让 AI 帮你写一组新的。</p>
+          <p class="muted">在左边选一组，或新建空白组手写标签。用 AI 生成前，先到「设置」测试连接。</p>
           <div class="row" style="justify-content: center">
             <button class="primary big" @click="openGen('theme')"><Icon name="sparkles" /> 一键生成</button>
             <button class="big" @click="panel = 'reverse'"><Icon name="camera" /> 从图片提取</button>
@@ -844,7 +884,7 @@ function clampMaxImages() {
     <div v-if="rawEdit" class="modal-mask">
       <div class="modal">
         <h3 style="margin-top: 0">编辑原文提示词</h3>
-        <p class="muted">直接修改逗号分隔的提示词，可保留【分段】标题，应用后会重新拆成标签。</p>
+        <p class="guide-note">用逗号分隔词条，可保留【分段】标题。点「应用」替换当前标签，留空会清空，可撤销一次。</p>
         <textarea v-model="rawText" rows="14" />
         <div class="row" style="margin-top: 12px">
           <span class="spacer" />
@@ -858,32 +898,37 @@ function clampMaxImages() {
     <div v-if="showSettings" class="modal-mask" @click.self="showSettings = false">
       <div class="modal">
         <h3 style="margin-top: 0"><Icon name="gear" /> 设置</h3>
+        <p class="guide-note">仅 AI 功能需要配置。填写服务商提供的地址、Key 和模型名，再点「测试连接」。设置自动保存，Key 会随请求发往所填地址，请只用可信服务。</p>
         <div class="settings-grid">
           <label>
             API 地址（OpenAI 兼容 base，以 /v1 结尾）
-            <input v-model="doc.settings.baseUrl" placeholder="https://api.x.ai/v1"
+            <input id="main-baseUrl" v-model="doc.settings.baseUrl" placeholder="https://api.x.ai/v1"
               style="width: 100%; margin-top: 4px" />
           </label>
           <label>
             API Key
-            <input v-model="doc.settings.apiKey" type="password" placeholder="xai-… 或中转站 key"
+            <input id="main-apiKey" v-model="doc.settings.apiKey" type="password" placeholder="xai-… 或中转站 key"
               style="width: 100%; margin-top: 4px" />
           </label>
           <label>
             模型
-            <input v-model="doc.settings.model" placeholder="grok-4-fast"
+            <input id="main-model" v-model="doc.settings.model" placeholder="grok-4-fast"
               style="width: 100%; margin-top: 4px" />
           </label>
+          <div class="row wrap" style="gap: 8px">
+            <button v-guide="connectionGuide()" class="ghost" :disabled="testing" @click="testConn">测试连接</button>
+            <span v-if="testMsg" role="status" :style="{ color: testOk ? 'var(--accent2)' : 'var(--danger)' }">{{ testMsg }}</span>
+          </div>
           <div>
             <button class="ghost sm" @click="showRoutes = !showRoutes">{{ showRoutes ? '▾' : '▸' }} 各功能单独设置模型（详情）</button>
             <span class="muted" style="font-size: 12px; margin-left: 6px">不填就用上面的主 AI</span>
             <div v-if="showRoutes" class="route-list">
               <div v-for="t in AI_TASKS" :key="t.id" class="route-row">
                 <div><strong>{{ t.label }}</strong><div class="muted" style="font-size: 12px">{{ t.hint }}</div></div>
-                <input v-model="route(t.id).model" :placeholder="'模型（默认 ' + (doc.settings.model || '主模型') + '）'" />
-                <input v-model="route(t.id).baseUrl" placeholder="地址（默认同主 AI）" />
-                <input v-model="route(t.id).apiKey" type="password" placeholder="Key（默认同主 AI）" />
-                <button class="ghost sm" :disabled="testing" @click="testRoute(t.id)">测试</button>
+                <input :id="t.id + '-model'" v-model="route(t.id).model" :placeholder="'模型（默认 ' + (doc.settings.model || '主模型') + '）'" />
+                <input :id="t.id + '-baseUrl'" v-model="route(t.id).baseUrl" placeholder="地址（默认同主 AI）" />
+                <input :id="t.id + '-apiKey'" v-model="route(t.id).apiKey" type="password" placeholder="Key（默认同主 AI）" />
+                <button v-guide="connectionGuide(t.id)" class="ghost sm" :disabled="testing" @click="testRoute(t.id)">测试</button>
               </div>
             </div>
           </div>
@@ -893,7 +938,7 @@ function clampMaxImages() {
           </label>
           <label class="row">
             <input type="checkbox" v-model="doc.settings.autoTranslate" style="width: auto" />
-            添加/生成标签后自动翻译
+            添加/生成标签后自动翻译（会调用 AI）
           </label>
           <label>
             每次最多参考图数量（需要能看图的模型，如 grok-4 系列）
@@ -922,8 +967,8 @@ function clampMaxImages() {
             <label class="row">缩放 {{ ui.scale }}%
               <input v-model.number="ui.scale" type="range" min="70" max="150" step="5" style="width: 140px" /></label>
             <label class="row"><input v-model="ui.compact" type="checkbox" style="width: auto" />紧凑模式</label>
-            <label class="row"><input v-model="ui.motion" type="checkbox" style="width: auto" />动画效果</label>
-            <label class="row"><input v-model="ui.petals" type="checkbox" style="width: auto" :disabled="!ui.motion" />飘落樱花</label>
+            <label class="row"><input id="motion" v-model="ui.motion" type="checkbox" style="width: auto" />动画效果</label>
+            <label class="row"><input v-guide="{ reason: ui.motion ? '' : '请先开启「动画效果」，再设置飘落樱花。', target: '#motion' }" v-model="ui.petals" type="checkbox" style="width: auto" />飘落樱花</label>
           </div>
           <h5>数据</h5>
           <div class="row wrap" style="gap: 8px">
@@ -932,14 +977,7 @@ function clampMaxImages() {
             <button class="ghost" @click="showSettings = false; showRelease = true">版本公告</button>
             <button class="ghost" :disabled="updBusy" @click="checkUpdate">{{ updBusy ? '检查中…' : '检查更新' }}</button>
           </div>
-          <div class="row" style="gap: 8px">
-            <button class="ghost" :disabled="testing" @click="testConn">测试连接</button>
-            <span v-if="testMsg" :style="{ color: testOk ? 'var(--accent2)' : 'var(--danger)' }">{{ testMsg }}</span>
-          </div>
-          <p class="muted">
-            地址 + Key 填你自己的（官方 x.ai 或中转站都行）。Key 存在本机浏览器里，
-            调用时经本地转发发往该地址，不会跨域、也不进前端打包。
-          </p>
+          <p class="guide-note">换设备或清理本地数据前，先下载提示词组和返图备份。恢复时从左侧「导入」选择备份文件。</p>
         </div>
         <div class="row" style="margin-top: 14px">
           <span class="spacer" />

@@ -56,7 +56,15 @@ const summary = computed(() => {
 const code = ref('')
 const link = ref('')
 const token = ref(gistToken.get())
-const showToken = ref(!token.value)
+const showToken = ref(!token.value.trim())
+const pickGuide = computed(() => ({
+  reason: picked.value.length ? '' : !doc.sets.length ? '请先在库中新建或导入提示词组。' : !list.value.length ? '请清空搜索后勾选要分享的组。' : '请勾选至少一组，点击名称只会预览。',
+  target: list.value.length ? '.share-list' : '.share-search',
+}))
+const gistGuide = computed(() => pickGuide.value.reason ? pickGuide.value : {
+  reason: token.value.trim() ? '' : '请填写有 gist 权限的 GitHub Token，或改用离线分享码。',
+  target: '.gist-token',
+})
 const genCode = () => run('生成分享码', async () => {
   if (!picked.value.length) throw new Error('先在左边勾选要分享的提示词组')
   code.value = await makeShareCode(picked.value, opts)
@@ -64,7 +72,8 @@ const genCode = () => run('生成分享码', async () => {
 })
 const genGist = () => run('发布到 Gist', async () => {
   if (!picked.value.length) throw new Error('先在左边勾选要分享的提示词组')
-  gistToken.set(token.value)
+  if (!token.value.trim()) throw new Error('请先填写 GitHub Token')
+  gistToken.set(token.value.trim())
   link.value = await publishGist(picked.value, picked.value.map((s) => s.name).join(' / ').slice(0, 100), opts)
   showToken.value = false
   await copy(link.value, '链接')
@@ -79,6 +88,7 @@ const rfocus = ref<string>()
 const rfocused = computed(() => incoming.value.find((s) => s.id === rfocus.value) || incoming.value[0])
 const existingNames = computed(() => new Set(doc.sets.map((s) => s.name)))
 const parse = () => run('解析', async () => {
+  if (!input.value.trim()) throw new Error('请先粘贴分享码或 Gist 链接')
   incoming.value = await readShared(input.value)
   if (!incoming.value.length) throw new Error('里面没有提示词组')
   take.value = incoming.value.map((s) => s.id)
@@ -88,6 +98,7 @@ async function pasteClip() {
   try { input.value = await navigator.clipboard.readText(); if (input.value.trim()) parse() } catch { emit('toast', '无法读取剪贴板，请手动粘贴') }
 }
 function doImport() {
+  if (busy.value || !incoming.value.length || !take.value.length) return
   // share codes carry no images, so a set whose prompt and layout are already here is simply skipped
   const keys = new Set(doc.sets.map((s) => setKey(s)))
   const add = incoming.value.filter((s) => take.value.includes(s.id)).filter((s) => {
@@ -117,12 +128,13 @@ function doImport() {
         <button class="ghost" title="关闭" @click="emit('close')">✕</button>
       </div>
 
+      <div class="guide-note">{{ tab === 'send' ? '点名称预览，勾选要发的组 → 核对分享内容 → 复制离线分享码或发布链接。' : '粘贴分享码或 Gist 链接 → 解析并预览 → 勾选要导入的组。' }}</div>
       <!-- ================= SEND ================= -->
       <div v-if="tab === 'send'" class="share-body">
         <div class="share-col">
           <div class="row">
-            <input v-model="q" placeholder="🔍 搜索名称或标签" style="flex: 1" />
-            <button class="ghost sm" @click="pick = pick.length ? [] : list.map((s) => s.id)">{{ pick.length ? '全不选' : '全选' }}</button>
+            <input v-model="q" class="share-search" placeholder="🔍 搜索名称或标签" style="flex: 1" />
+            <button class="ghost sm" v-guide="{ reason: !pick.length && !list.length ? pickGuide.reason : '', target: '.share-search' }" @click="pick = pick.length ? [] : list.map((s) => s.id)">{{ pick.length ? '全不选' : '全选' }}</button>
           </div>
           <div class="xfer-list share-list">
             <div v-for="s in list" :key="s.id" :class="['xfer-item', { picked: pick.includes(s.id), focus: focused?.id === s.id }]"
@@ -184,7 +196,7 @@ function doImport() {
 
           <div class="section" style="margin-top: 8px">
             <div class="section-head"><h4>① 分享码</h4><span class="muted share-sub">免费、离线；发给对方粘贴即可</span></div>
-            <button class="primary" :disabled="!!busy || !picked.length" @click="genCode">生成并复制分享码</button>
+            <button class="primary" :disabled="!!busy" v-guide="pickGuide" @click="genCode">生成并复制分享码</button>
             <template v-if="code">
               <textarea :value="code" rows="3" readonly class="out-box" style="margin-top: 6px" @focus="($event.target as HTMLTextAreaElement).select()" />
               <div class="row"><span class="muted share-sub">{{ code.length.toLocaleString() }} 字符{{ code.length > 6000 ? '，偏长，聊天软件可能截断，建议用链接' : '' }}</span>
@@ -192,13 +204,13 @@ function doImport() {
             </template>
           </div>
           <div class="section">
-            <div class="section-head"><h4>② 链接（GitHub Gist，可选）</h4><span class="muted share-sub">内容多时用；对方打开不需要账号</span></div>
+            <div class="section-head"><h4>② 链接（GitHub Gist，可选）</h4><span class="muted share-sub">上传到 GitHub，任何持有链接的人都能查看</span></div>
             <div v-if="showToken" style="display: flex; flex-direction: column; gap: 6px">
-              <input v-model="token" type="password" placeholder="GitHub Token（只勾 gist 权限）" />
+              <input v-model="token" class="gist-token" type="password" placeholder="GitHub Token（只勾 gist 权限）" />
               <span class="hint" style="margin: 0">github.com → Settings → Developer settings → Personal access tokens，只勾 <b>gist</b>。Token 只存本机，不会被导出。</span>
             </div>
             <div class="row" style="margin-top: 6px">
-              <button :disabled="!!busy || !token || !picked.length" @click="genGist">发布并复制链接</button>
+              <button :disabled="!!busy" v-guide="gistGuide" @click="genGist">发布并复制链接</button>
               <button v-if="!showToken" class="ghost sm" @click="showToken = true">更换 Token</button>
             </div>
             <div v-if="link" class="row" style="margin-top: 6px">
@@ -214,9 +226,9 @@ function doImport() {
         <div class="share-col">
           <textarea v-model="input" rows="5" class="out-box" placeholder="粘贴 PS1. 开头的分享码，或 gist.github.com 链接" />
           <div class="row" style="margin-top: 6px">
-            <button class="ghost sm" @click="pasteClip">📋 从剪贴板粘贴</button>
+            <button class="ghost sm" :disabled="!!busy" @click="pasteClip">📋 从剪贴板粘贴并解析</button>
             <span class="spacer" />
-            <button class="primary" :disabled="!!busy || !input.trim()" @click="parse">解析</button>
+            <button class="primary" :disabled="!!busy" v-guide="{ reason: input.trim() ? '' : '请先粘贴 PS1. 开头的分享码或 Gist 链接。', target: 'textarea.out-box' }" @click="parse">解析</button>
           </div>
           <div v-if="incoming.length" class="xfer-list share-list">
             <div v-for="s in incoming" :key="s.id" :class="['xfer-item', { picked: take.includes(s.id), focus: rfocused?.id === s.id }]" @click="rfocus = s.id" @mouseenter="ds.over(s.id)">
@@ -255,9 +267,9 @@ function doImport() {
           </div>
           <p v-else class="muted" style="text-align: center; margin-top: 40px">解析后在这里预览内容</p>
           <div v-if="incoming.length" class="row" style="margin-top: 8px">
-            <span class="hint" style="margin: 0">作为新组导入，不覆盖已有的。</span>
+            <span class="hint" style="margin: 0">只新增，不覆盖；提示词与布局重复时跳过。</span>
             <span class="spacer" />
-            <button class="primary" :disabled="!take.length" @click="doImport">导入 {{ take.length }} 组</button>
+            <button class="primary" :disabled="!!busy" v-guide="{ reason: take.length ? '' : '请在解析结果中勾选至少一组。', target: '.share-list' }" @click="doImport">导入 {{ take.length }} 组</button>
           </div>
         </div>
       </div>

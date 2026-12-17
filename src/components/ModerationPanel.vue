@@ -24,6 +24,7 @@ const lifetime = new AbortController()
 const target = props.number
 let origin = '', token = ''
 try { origin = communityOrigin(props.endpoint) } catch { error.value = '社区地址无效，请先检查服务设置。' }
+const siteIssue = origin ? '' : '请关闭此窗口，到连接设置保存可信的社区地址。'
 function clearSession() {
   token = ''
   if (password.value) password.value.value = ''
@@ -95,12 +96,13 @@ async function load(status: Queue, next: number) {
   page.value = next
 }
 function login() {
-  if (!trusted.value || !password.value) return
+  if (!origin || !trusted.value || !password.value || busy.value) return
   token = password.value.value.trim()
   password.value.value = ''
   if (!/^[!-~]{32,128}$/.test(token)) {
     token = ''
     error.value = '请输入 32–128 位可见 ASCII 字符的管理员令牌。'
+    password.value.focus()
     return
   }
   run(async () => {
@@ -129,22 +131,22 @@ function decide() {
     </header>
     <div class="site">服务站点　<bdi>{{ origin || '未配置' }}</bdi></div>
     <div v-if="target !== undefined">
-      <p>请选择举报原因。仅提交投稿编号和原因，原因会作为标签在 GitHub 公开。</p>
+      <p class="guide-note">核对投稿编号，选择一项原因后提交给管理员。仅提交编号和原因，原因会作为标签在 GitHub 公开。</p>
       <div class="choices">
         <label v-for="(text, key) in reasons" :key="key">
           <input v-model="reason" type="radio" name="report-reason" :value="key" :disabled="busy"> {{ text }}
         </label>
       </div>
       <div class="row"><span class="spacer" /><button @click="close">取消</button>
-        <button class="primary" :disabled="busy || !reason || !origin" @click="report">提交举报</button>
+        <button class="primary" :disabled="busy" v-guide="{ reason: siteIssue || (reason ? '' : '请先选择一项举报原因。'), target: origin ? '.choices input' : '.site' }" @click="report">提交举报</button>
       </div>
     </div>
     <div v-else-if="!items">
-      <p>仅使用本站管理员令牌，不要输入 GitHub 密钥。令牌仅在本窗口内使用，关闭即清除。</p>
-      <label><input v-model="trusted" type="checkbox" :disabled="busy || !origin"> 我已核对并信任上方站点，同意发送令牌</label>
+      <p class="guide-note">审核举报或恢复投稿：先核对站点，勾选信任后输入本站管理员令牌。不要输入 GitHub 密钥。令牌仅在本窗口内使用，关闭即清除。</p>
+      <label><input v-model="trusted" type="checkbox" :disabled="busy" v-guide="{ reason: siteIssue, target: '.site' }"> 我已核对并信任上方站点，同意发送令牌</label>
       <div class="row wrap auth">
         <input ref="password" type="password" autocomplete="off" spellcheck="false" aria-label="管理员令牌" placeholder="管理员令牌" :disabled="busy || !trusted" @keydown.enter.prevent="login">
-        <button class="primary" :disabled="busy || !trusted" @click="login">进入审核</button>
+        <button class="primary" :disabled="busy" v-guide="{ reason: siteIssue || (trusted ? '' : '请先核对站点，仅在信任时勾选同意。'), target: origin ? 'input[type=checkbox]' : '.site' }" @click="login">进入审核</button>
       </div>
     </div>
     <template v-else>

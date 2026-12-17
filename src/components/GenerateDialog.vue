@@ -2,6 +2,7 @@
 import { FORMAT_LABEL } from '../lib/types'
 const FORMAT_TIP = { tags: 'SD / NovelAI / Illustrious / Anima', natural: 'MOSS / Flux / Qwen-Image 等', mixed: '两类模型都想兼顾时', gbc: 'MOSS-Image-heal 等 KohakuGBC 训练的模型，会自动带画框' } as const
 import { ref, reactive, computed } from 'vue'
+import { aiReason } from '../lib/guide'
 import { generateSet, type GenSection, type GenMode } from '../lib/translate'
 import { listSkills, type SkillInfo } from '../lib/skills'
 const skillList = ref<SkillInfo[]>([])
@@ -89,15 +90,15 @@ function resetInject() {
 
 const useAuto = computed(() => (autoLayout.value || doc.settings.genFormat === 'gbc') && mode.value !== 'layout')
 const mainText = computed(() => (mode.value === 'theme' ? theme.value : mode.value === 'rewrite' ? raw.value : scene.value).trim())
-const canRun = computed(() => {
-  if (busy.value) return false
-  if (mode.value === 'rewrite') return !!raw.value.trim()
-  if (mode.value === 'layout') return regions.length > 0 || !!scene.value.trim()
-  return !!theme.value.trim() || images.value.length > 0
+const missingInput = computed(() => {
+  if (mainText.value) return ''
+  if (mode.value === 'rewrite') return '请先粘贴要改写的原始提示词。'
+  if (mode.value === 'layout') return regions.length ? '' : '请先画一个框，或填写整体画面描述。'
+  return images.value.length ? '' : '请先描述画面主题，或添加一张参考图。'
 })
 
 async function run() {
-  if (!canRun.value) return
+  if (busy.value || missingInput.value) return
   busy.value = true
   err.value = ''
   removed.value = []
@@ -164,16 +165,16 @@ async function run() {
         <span class="spacer" />
         <button v-for="m in MODES" :key="m.id" :class="mode === m.id ? 'primary' : 'ghost'" @click="mode = m.id">{{ m.label }}</button>
       </div>
-      <p class="muted" style="margin: 6px 0">
-        输出结构：质量词 + 【Common】【Appearance】【Expression】【Pose】【Outfit】【Atmosphere &amp; Dynamic FX】【Background &amp; Lighting】
+      <p class="guide-note">
+        {{ mode === 'theme' ? '写主题或添加参考图' : mode === 'rewrite' ? '粘贴原始提示词' : '画框指定位置或描述场景' }}，选好写法后点「生成」。AI 会新建提示词组，不直接出图。
       </p>
 
-      <textarea v-if="mode === 'theme'" v-model="theme" rows="3"
+      <textarea v-if="mode === 'theme'" id="gen-input" v-model="theme" rows="3"
         placeholder="描述画面主题，例如「天台边缘坐着的水手服少女，乌鸦群，逆光积云」；也可以只放参考图" />
-      <textarea v-else-if="mode === 'rewrite'" v-model="raw" rows="8"
-        placeholder="粘贴一组原始提示词（任何格式：逗号标签、自然语言、带权重都行），会整理成上面的分段格式" />
+      <textarea v-else-if="mode === 'rewrite'" id="gen-input" v-model="raw" rows="8"
+        placeholder="粘贴逗号标签、自然语言或带权重的提示词，AI 会按人物、动作、背景等分段整理" />
       <template v-else>
-        <textarea v-model="scene" rows="2" placeholder="整体画面描述（可选），例如「夜晚废墟，少女站在左侧仰望右上角的满月」" />
+        <textarea id="gen-input" v-model="scene" rows="2" placeholder="整体画面描述（可选），例如「夜晚废墟，少女站在左侧仰望右上角的满月」" />
         <div style="margin-top: 8px">
           <LayoutPanel :regions="regions" :canvas="canvas" :chars="chars" :gbc="doc.settings.genFormat === 'gbc'" :background="layoutBg ? images[0] : undefined" />
         </div>
@@ -188,14 +189,14 @@ async function run() {
           <label v-if="mode === 'layout' && images.length" class="row muted" style="gap: 4px; font-size: 12px">
             <input v-model="layoutBg" type="checkbox" style="width: auto" />第 1 张作画框底图
           </label>
-          <button class="ghost" :disabled="images.length >= maxImages" @click="fileEl?.click()">＋ 添加图片</button>
+          <button class="ghost" v-guide="{ reason: images.length >= maxImages ? `最多添加 ${maxImages} 张参考图，请先点 × 移除一张。` : '', target: '.gen-remove' }" @click="fileEl?.click()">＋ 添加图片</button>
           <input ref="fileEl" type="file" accept="image/png,image/jpeg,image/webp" multiple style="display: none"
             @change="addFiles(($event.target as HTMLInputElement).files); ($event.target as HTMLInputElement).value = ''" />
         </div>
         <div v-if="images.length" class="row" style="gap: 6px; margin-top: 6px; flex-wrap: wrap">
           <div v-for="(src, i) in images" :key="i" style="position: relative">
             <img :src="src" style="height: 72px; border-radius: 6px; border: 1px solid var(--border)" />
-            <button class="ghost danger" style="position: absolute; top: 0; right: 0; padding: 0 5px" @click="images.splice(i, 1)">×</button>
+            <button class="ghost danger gen-remove" :aria-label="`移除第 ${i + 1} 张参考图`" style="position: absolute; top: 0; right: 0; padding: 0 5px" @click="images.splice(i, 1)">×</button>
           </div>
         </div>
       </div>
@@ -281,7 +282,7 @@ async function run() {
       <div class="row" style="margin-top: 14px">
         <span class="spacer" />
         <button class="ghost" :disabled="busy" @click="emit('close')">取消</button>
-        <button class="primary" :disabled="!canRun" @click="run">{{ busy ? '生成中…' : '生成' }}</button>
+        <button class="primary" :disabled="busy" v-guide="{ reason: missingInput || aiReason('generate'), target: missingInput ? '#gen-input' : undefined }" @click="run">{{ busy ? '生成中…' : '生成' }}</button>
       </div>
     </div>
   </div>

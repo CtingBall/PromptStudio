@@ -3,7 +3,8 @@
 // auto-classify, prompt/result-image review, reverse prompt. Every change can be undone.
 // Every async action captures its target set up-front, so switching sets mid-run
 // can never write the result onto the wrong set.
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { aiReason } from '../lib/guide'
 import type { PromptSet, Tag } from '../lib/types'
 import { doc, touch, snapshot, promptText, buildTags, dedupe, settings, newSet, folders, allLabels } from '../lib/store'
 import { aiEdit, aiVariants, aiClassify, aiReview, aiCritique, translateSetMissing, QUICK_ACTIONS, ctxOf, type ReviewResult } from '../lib/ai'
@@ -24,6 +25,15 @@ const note = ref('')
 const undo = ref<{ id: string; tags: Tag[]; negative: string; name: string; regions?: Region[]; relations?: Relation[] } | null>(null)
 const review = ref<ReviewResult | null>(null)
 const reviewSet = ref<PromptSet | null>(null) // the set the current review was made for
+const fixReason = computed(() => review.value?.fix.sections.length ? '' : '本次诊断没有可用的修正版，请根据建议手动调整，或重新诊断。')
+function useFix(asNew: boolean) {
+  const source = reviewSet.value
+  const fix = review.value?.fix
+  if (!source || !fix?.sections.length) return
+  if (asNew) addSetFrom(source, fix, source.name + ' 修正')
+  else apply(source, fix)
+  review.value = null
+}
 
 // Run fn with the set captured NOW; nothing inside reads props.set after an await.
 async function job(label: string, fn: (set: PromptSet) => Promise<void>) {
@@ -106,7 +116,7 @@ function addSetFrom(from: PromptSet, r: GenResult, name: string): PromptSet {
   return s
 }
 
-const run = (text: string) => job('AI 修改', async (set) => {
+const run = (text: string) => text.trim() && job('AI 修改', async (set) => {
   apply(set, await aiEdit(promptText(set, true), set.negative, text, undefined, 0.5, ctxOf(set)))
 })
 const variants = () => job('生成变体', async (set) => {
@@ -164,20 +174,22 @@ defineExpose({ reviewImage, reverseImage })
       <button v-if="undo && undo.id === set.id && !busy" class="ghost sm" @click="undoLast">↶ 撤销上次 AI 修改</button>
     </div>
 
-    <textarea v-model="instruction" rows="2"
+    <p class="guide-note">写下要求或点快捷操作，直接修改当前组。想保留原版？选 1–8 组变体，要求可留空。</p>
+    <textarea id="ai-instruction" v-model="instruction" rows="2"
       placeholder="用一句话说想怎么改，例如「改成雨夜，加霓虹反光」「人物改成坐姿，镜头拉近到半身」" />
     <div class="row" style="margin-top: 6px; gap: 6px">
-      <button class="primary" :disabled="!!busy || !instruction.trim()" @click="run(instruction.trim())">按描述修改</button>
+      <button class="primary" :disabled="!!busy" @click="run(instruction.trim())"
+        v-guide="{ reason: !instruction.trim() ? '请先写下修改要求，例如「改成雨夜」。' : aiReason('edit'), target: !instruction.trim() ? '#ai-instruction' : undefined }">按描述修改</button>
       <span class="spacer" />
-      <input v-model.number="nVar" type="number" min="1" max="8" style="width: 52px" />
-      <button :disabled="!!busy" title="用上面的描述作为变化方向（可留空）" @click="variants">生成变体组</button>
+      <input v-model.number="nVar" aria-label="变体组数量" type="number" min="1" max="8" style="width: 52px" />
+      <button :disabled="!!busy" v-guide="{ reason: aiReason('edit') }" title="用上面的描述作为变化方向（可留空）" @click="variants">生成变体组</button>
     </div>
 
     <div class="pills" style="margin-top: 8px">
-      <span v-for="a in QUICK_ACTIONS" :key="a.label" class="pill" :class="{ off: !!busy }" :title="a.text"
-        @click="!busy && run(a.text)">{{ a.label }}</span>
-      <span class="pill" :class="{ off: !!busy }" title="给提示词打分并给改进建议（不需要图）" @click="!busy && critique()">🔍 诊断提示词</span>
-      <span class="pill" :class="{ off: !!busy }" title="AI 判断分级、文件夹、标签、名称" @click="!busy && classify()">🏷 自动分级整理</span>
+      <button v-for="a in QUICK_ACTIONS" :key="a.label" class="pill" :disabled="!!busy" :title="a.text"
+        v-guide="{ reason: aiReason('edit') }" @click="run(a.text)">{{ a.label }}</button>
+      <button class="pill" :disabled="!!busy" v-guide="{ reason: aiReason('review') }" title="无需图片，先看评分和建议，再决定是否应用修正版" @click="critique">🔍 诊断提示词</button>
+      <button class="pill" :disabled="!!busy" v-guide="{ reason: aiReason('classify') }" title="直接更新当前组的分级、文件夹、标签和名称" @click="classify">🏷 自动分级整理</button>
     </div>
     <p v-if="note" class="muted" style="font-size: 12px; margin: 6px 0 0">{{ note }}</p>
 
@@ -198,8 +210,8 @@ defineExpose({ reviewImage, reverseImage })
         <li v-for="(x, i) in review.suggestions" :key="i">{{ x }}</li>
       </ul>
       <div class="row" style="gap: 6px">
-        <button class="primary" :disabled="!review.fix.sections.length" @click="reviewSet && apply(reviewSet, review.fix); review = null">应用修正版（可撤销）</button>
-        <button :disabled="!review.fix.sections.length" @click="reviewSet && addSetFrom(reviewSet, review.fix, reviewSet.name + ' 修正'); review = null">另存为新组</button>
+        <button class="primary" v-guide="{ reason: fixReason }" @click="useFix(false)">应用修正版（可撤销）</button>
+        <button v-guide="{ reason: fixReason }" @click="useFix(true)">另存为新组</button>
       </div>
     </div>
   </div>

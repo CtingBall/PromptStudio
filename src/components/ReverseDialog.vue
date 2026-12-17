@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
+import { aiReason } from '../lib/guide'
 import { aiDraft, readReverseFile, type ReverseDraft } from '../lib/reverse'
 import { doc, folders, newSet, settings } from '../lib/store'
 import { FORMAT_LABEL } from '../lib/types'
@@ -96,6 +97,7 @@ async function run() {
   finally { busy.value = '' }
 }
 async function copy(text: string) {
+  if (!text.trim()) return
   try { await navigator.clipboard.writeText(text); emit('toast', '已复制提示词') }
   catch { emit('toast', '无法访问剪贴板，请选中文字后手动复制') }
 }
@@ -106,7 +108,7 @@ async function save() {
   error.value = ''
   try {
     const set = newSet(d.name.trim() || '图片反推', d.positive)
-    if (!set.tags.length) throw new Error('请填写有效的正向提示词')
+    if (!d.positive.trim() || !set.tags.length) throw new Error('请填写有效的正向提示词')
     set.negative = d.negative.trim()
     set.folder = folder.value.split('/').map(s => s.trim()).filter(Boolean).join('/') || undefined
     const r = useAi.value && ai.value?.result
@@ -139,6 +141,7 @@ async function save() {
         <span class="spacer" />
         <button class="ghost sm" :disabled="busy === 'save'" @click="close">关闭</button>
       </div>
+      <p class="guide-note">选图后先看本地草稿，也可用 AI 推测提示词。核对正向词后，将当前草稿保存为新组。</p>
       <div class="workbench">
         <div class="column">
           <input ref="picker" hidden type="file" accept="image/png,image/jpeg,image/webp" @change="choose" />
@@ -166,13 +169,14 @@ async function save() {
             </div>
             <input v-model="instruction" :disabled="!!busy" placeholder="可选要求，如：着重还原光影" aria-label="反推要求" />
             <small>点击下方按钮会将压缩图和要求发送至配置的视觉模型（{{ model || '未设置' }}），可能产生费用。</small>
-            <button class="send" :disabled="!file || !!busy" @click="run">{{ busy === 'ai' ? 'AI 正在分析…' : ai ? '重新发送并反推' : '发送图片并反推' }}</button>
+            <button class="send" :disabled="!!busy" v-guide="{ reason: !file ? '请先选择、拖入或粘贴一张图片。' : aiReason('generate'), target: !file ? '.target' : undefined }" @click="run">{{ busy === 'ai' ? 'AI 正在分析…' : ai ? '重新发送并反推' : '发送图片并反推' }}</button>
           </div>
         </div>
         <div class="column">
           <div class="row tabs">
             <button :aria-pressed="!useAi" :disabled="!!busy" @click="useAi = false">本地草稿</button>
-            <button :aria-pressed="useAi" :disabled="!ai || !!busy" @click="useAi = true">AI 结果</button>
+            <button :aria-pressed="useAi" :disabled="!!busy" @click="ai && (useAi = true)"
+              v-guide="{ reason: ai ? '' : file ? '先点「发送图片并反推」，完成后即可对照草稿。' : '请先选图，再发送图片并反推。', target: file ? '.send' : '.target' }">AI 结果</button>
             <span class="spacer" />
             <small v-if="useAi && ai?.result.boxes.length">含 {{ ai.result.boxes.length }} 个画框</small>
           </div>
@@ -186,7 +190,8 @@ async function save() {
               <div class="row">
                 <label :for="'rev-' + key">{{ key === 'positive' ? '正向提示词' : '负向提示词' }}</label>
                 <span class="spacer" />
-                <button class="ghost sm" :disabled="!draft[key].trim()" @click="copy(draft[key])"><Icon name="copy" /> 复制</button>
+                <button class="ghost sm" @click="copy(draft[key])"
+                  v-guide="{ reason: !draft[key].trim() ? `请先填写${key === 'positive' ? '正向' : '负向'}提示词再复制。` : '', target: '#rev-' + key }"><Icon name="copy" /> 复制</button>
               </div>
               <textarea :id="'rev-' + key" v-model="draft[key]" :rows="key === 'positive' ? 7 : 3" :disabled="!!busy" spellcheck="false"
                 :placeholder="key === 'positive' ? '输入或粘贴提示词…' : '可选'" @input="dirty = true"></textarea>
@@ -205,7 +210,8 @@ async function save() {
         <label><input v-model="attach" type="checkbox" :disabled="!!busy" /> 同时保存预览图与生成信息</label>
         <span class="spacer" />
         <small v-if="ai">仅保存当前草稿</small>
-        <button class="primary" :disabled="!!busy || !draft?.positive.trim()" @click="save">{{ busy === 'save' ? '保存中…' : '保存为新提示词组' }}</button>
+        <button class="primary" :disabled="!!busy" @click="save"
+          v-guide="{ reason: !file ? '请先选图，读取本地草稿。' : !draft?.positive.trim() ? '请填写正向提示词，或用 AI 反推。' : '', target: file ? '#rev-positive' : '.target' }">{{ busy === 'save' ? '保存中…' : '保存为新提示词组' }}</button>
       </div>
     </section>
   </div>

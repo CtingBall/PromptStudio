@@ -8,6 +8,7 @@ import { uid } from '../lib/tags'
 import { putImage, deleteImage, imgSrc } from '../lib/imagedb'
 import { fileToDataUrl } from '../lib/image'
 import Icon from './Icon.vue'
+import { aiReason } from '../lib/guide'
 import { markUsed, isNew } from '../lib/usage'
 import { readPngText, parseGenMeta, metaOf, genInfo, infoLine, civitaiUrl, civitaiQuery } from '../lib/pngmeta'
 
@@ -131,6 +132,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', key))
       <input ref="fileEl" type="file" accept="image/*" multiple style="display: none"
         @change="add(($event.target as HTMLInputElement).files); ($event.target as HTMLInputElement).value = ''" />
     </div>
+    <p v-if="shots.length" class="guide-note">点缩略图查看参数、记效果或设封面。按 ← → 切换返图。</p>
     <div v-if="usage.models.length || usage.loras.length" class="usage">
       <span v-for="[m, n] in usage.models" :key="'m' + m" class="pill model-pill" :title="'模型，' + n + ' 张图用过'">🧠 {{ m }}<small v-if="n > 1"> ×{{ n }}</small></span>
       <span v-for="[l, n] in usage.loras" :key="'l' + l" class="pill lora-pill" :title="'LoRA，' + n + ' 张图用过'">🧩 {{ l }}<small v-if="n > 1"> ×{{ n }}</small></span>
@@ -162,10 +164,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', key))
             <button class="ghost sm" @click="view = -1">✕</button>
           </div>
           <textarea v-model="cur.note" class="note-box" rows="3" placeholder="备注：模型 / LoRA / 种子 / 效果…" @change="touch(set)" />
-          <button class="primary" @click="emit('review', cur.id); view = -1">✨ AI 对比诊断并给修正版</button>
-          <button @click="emit('reverse', cur.id); view = -1">✨ 用这张图反推新提示词组</button>
+          <p class="guide-note">以下两项会把图片发给视觉模型。诊断会对照当前组，反推会另建新组。</p>
+          <button class="primary" v-guide="{ reason: aiReason('review') }" @click="emit('review', cur.id); view = -1">✨ AI 对比诊断并给修正版</button>
+          <button v-guide="{ reason: aiReason('generate') }" @click="emit('reverse', cur.id); view = -1">✨ 用这张图反推新提示词组</button>
           <button v-if="curMeta" @click="emit('import-meta', { ...curMeta, shotId: cur.id, raw: cur.meta }); view = -1">📥 用图里的参数新建组</button>
-          <button class="ghost" :disabled="view === 0" @click="cover(cur.id)">设为封面</button>
+          <button class="ghost" v-guide="{ reason: view === 0 ? '这张已是封面。切换到另一张返图后即可更换。' : '' }" @click="cover(cur.id)">设为封面</button>
           <button class="ghost danger" @click="remove(cur.id)">删除这张</button>
           <div v-if="curInfo" class="gen-info">
             <div class="muted" style="font-size: 12px">生成信息（{{ curInfo.source }}）</div>

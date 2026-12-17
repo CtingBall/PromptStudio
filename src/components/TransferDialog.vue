@@ -31,6 +31,11 @@ function pickShown(on: boolean) {
   sel.value = on ? [...new Set([...sel.value, ...ids])] : sel.value.filter((x) => !ids.includes(x))
 }
 const chosen = computed(() => doc.sets.filter((s) => sel.value.includes(s.id)))
+const emptyReason = computed(() => !doc.sets.length ? '库中还没有提示词组，请先新建或导入。' : !shown.value.length ? '请清空搜索或切回「全部分级」。' : '')
+const exportGuide = computed(() => ({
+  reason: chosen.value.length ? '' : emptyReason.value || '请先勾选至少一个要导出的提示词组。',
+  target: !doc.sets.length ? '.import-tab' : !shown.value.length ? '.export-search' : '.xfer-list',
+}))
 const imgCount = computed(() => chosen.value.reduce((n, s) =>
   n + (imgMode.value === 'none' ? 0 : imgMode.value === 'cover' ? Math.min(1, s.shots?.length || 0) : s.shots?.length || 0), 0))
 const estMB = computed(() => {
@@ -42,7 +47,7 @@ const estMB = computed(() => {
   return (b / 1048576).toFixed(1)
 })
 async function doExport() {
-  if (!chosen.value.length) return
+  if (busy.value || !chosen.value.length) return
   busy.value = true
   try {
     const bytes = await exportSets(chosen.value, imgMode.value, split.value)
@@ -75,6 +80,7 @@ const picked = computed(() => preview.value.filter((c) => c.pick))
 const conflicts = computed(() => picked.value.filter((c) => c.conflict).length)
 const candSrc = (c: Candidate) => { const id = c.set.shots?.[0]?.id; return id ? c.images[id] : '' }
 async function doImport() {
+  if (busy.value || !picked.value.length) return
   busy.value = true
   try {
     const r = await applyImport(inputs.value, dict.value, conflict.value)
@@ -91,7 +97,7 @@ async function doImport() {
       <div class="row" style="margin-bottom: 10px">
         <div class="seg" style="width: 220px">
           <button :class="{ on: tab === 'export' }" @click="tab = 'export'">导出</button>
-          <button :class="{ on: tab === 'import' }" @click="tab = 'import'">导入</button>
+          <button class="import-tab" :class="{ on: tab === 'import' }" @click="tab = 'import'">导入</button>
         </div>
         <span class="spacer" />
         <button class="ghost" :disabled="busy" @click="emit('close')">✕</button>
@@ -99,17 +105,19 @@ async function doImport() {
 
       <!-- EXPORT -->
       <template v-if="tab === 'export'">
+        <div class="guide-note">勾选要保存的组 → 选择是否带返图 → 导出 JSON。切换筛选会保留已选项。</div>
         <div class="row" style="gap: 6px; flex-wrap: wrap">
-          <input v-model="q" placeholder="🔍 名称 / 文件夹 / 标签" style="flex: 1; min-width: 160px" />
+          <input v-model="q" class="export-search" placeholder="🔍 名称 / 文件夹 / 标签" style="flex: 1; min-width: 160px" />
           <select v-model="rating" style="width: auto">
             <option value="ALL">全部分级</option>
             <option v-for="c in CATEGORIES" :key="c" :value="c">{{ RATING_LABEL[c] }}</option>
           </select>
-          <button class="ghost sm" @click="pickShown(true)">全选列表</button>
-          <button class="ghost sm" @click="pickShown(false)">取消列表</button>
+          <button class="ghost sm" v-guide="{ reason: emptyReason, target: exportGuide.target }" @click="pickShown(true)">全选列表</button>
+          <button class="ghost sm" v-guide="{ reason: emptyReason, target: exportGuide.target }" @click="pickShown(false)">取消列表</button>
           <span class="muted" style="font-size: .82em">按住左键上下拖动可连选</span>
         </div>
         <div class="xfer-list">
+          <div v-if="emptyReason" class="guide-note">{{ emptyReason }}</div>
           <label v-for="s in shown" :key="s.id" :class="['xfer-item', { picked: sel.includes(s.id) }]"
             @mousedown="dragStart($event, s.id, sel.includes(s.id), setSel)" @mouseenter="dragOver(s.id)" @click.prevent>
             <input type="checkbox" :checked="sel.includes(s.id)" style="width: auto; pointer-events: none" tabindex="-1" />
@@ -136,12 +144,13 @@ async function doImport() {
         <div class="row" style="margin-top: 12px">
           <span class="muted">已选 {{ chosen.length }} 组 · {{ imgCount }} 张返图 · 约 {{ estMB }} MB · 不含 API 地址/Key</span>
           <span class="spacer" />
-          <button class="primary" :disabled="!chosen.length || busy" @click="doExport">{{ busy ? '导出中…' : '导出' }}</button>
+          <button class="primary" :disabled="busy" v-guide="exportGuide" @click="doExport">{{ busy ? '导出中…' : '导出' }}</button>
         </div>
       </template>
 
       <!-- IMPORT -->
       <template v-else>
+        <div class="guide-note">选择文件 → 在预览中勾选要加入库的组 → 核对重复项的处理方式，再点「导入」。</div>
         <div :class="['drop', { hover }]" style="padding: 18px; text-align: center; cursor: pointer"
           @click="fileEl?.click()" @dragover.prevent="hover = true" @dragleave="hover = false"
           @drop.prevent="hover = false; load($event.dataTransfer?.files)">
@@ -189,7 +198,7 @@ async function doImport() {
             <label class="row" style="gap: 4px"><input v-model="conflict" type="radio" value="overwrite" style="width: auto" />覆盖</label>
             <label class="row" style="gap: 4px"><input v-model="conflict" type="radio" value="skip" style="width: auto" />跳过</label>
             <span class="spacer" />
-            <button class="primary" :disabled="!picked.length || busy" @click="doImport">导入 {{ picked.length }} 组</button>
+            <button class="primary" :disabled="busy" v-guide="{ reason: picked.length ? '' : '请在预览中勾选至少一组，或点「全选」。', target: '.xfer-list' }" @click="doImport">导入 {{ picked.length }} 组</button>
           </div>
           <div v-if="cands.some(c => c.backup)" class="muted">已识别完整备份，备份中的同提示词组将独立保留。</div>
           <label v-if="cands.some(c => !c.backup)" class="row"><input v-model="restoreLegacy" type="checkbox" style="width: auto" />按旧版备份恢复（保留同提示词组，否则只合并新返图）</label>
