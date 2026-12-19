@@ -2,6 +2,53 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { aiDraft, parseReverseMeta, readReverseFile } from '../src/lib/reverse.ts'
 import { exifUserComment, metaOf } from '../src/lib/pngmeta.ts'
+import { animeTerm, bindVision, cropPlan } from '../src/lib/vision.ts'
+import { copyLayout, copyPlain, roleSlots } from '../src/lib/copyRoles.ts'
+import { mossJson, gbcText, regionsToElements } from '../src/lib/comfy.ts'
+
+test('MOSS and Comfy keep complementary tags local and leave speech alone', () => {
+  const box = { x: 0, y: 0, w: .5, h: .5 }
+  const s: any = { regions: [
+    { ...box, kind: 'char', text: 'She wears a red scarf.', tags: 'red_scarf, hair_ribbon, Hair Ribbon' },
+    { ...box, kind: 'char', text: 'Waving', tags: 'sweatdrop' },
+    { ...box, kind: 'text', text: '好！', tags: 'hair_ribbon' }] }
+  const { summary, items } = JSON.parse(mossJson(s, '2girls'))
+  assert.equal(summary.caption, '2girls')
+  assert.deepEqual(items.map((i:any) => i.caption), ['She wears a red scarf. hair ribbon', 'Waving, sweatdrop', 'speech bubble'])
+  assert.equal(items[2].text, '好！')
+  assert.deepEqual(regionsToElements(s.regions).map(i => i.desc), items.map((i:any) => i.caption))
+})
+
+test('copy: preserve artist, summary, dialogue and coords; repeated roles follow identity not item order', () => {
+  const box = { x: .1, y: .2, w: .3, h: .4, kind: 'char' }
+  const s: any = { tags: [{ en: '角色1', weight: 1 }], chars: [{ id: 'A', trigger: 'old' }], regions: [
+    { ...box, cid: 'B', text: '角色2, walks' }, { ...box, kind: 'text', text: '角色1', speaker: 'A' },
+    { ...box, cid: 'A', text: 'old, looks up' }, { ...box, cid: 'B', text: 'smiles' }, { ...box, kind: 'obj', text: '角色1' }] }
+  const original = JSON.stringify(s)
+  const config = { enabled: true, plain: true, slots: ['new', 'b, ribbon'], presets: [] }
+  assert.deepEqual(roleSlots(s), [1,-2,0,1,-2])
+  const line = '<|artist|>fkey<|/artist|>'
+  const out = mossJson(copyLayout(s, config), '角色1', line)
+  assert.ok(out.startsWith(line + '\n'))
+  const { summary, items } = JSON.parse(out.slice(line.length))
+  const base = JSON.parse(mossJson(s, '角色1')).items
+  assert.equal(summary.caption, '角色1'); assert.deepEqual(items[1], base[1]); assert.deepEqual(items[4], base[4])
+  assert.deepEqual(items.map((i:any) => i.bbox), base.map((i:any) => i.bbox))
+  assert.deepEqual([items[0].caption,items[2].caption,items[3].caption], ['b, ribbon, walks','new, looks up','b, ribbon, smiles'])
+  assert.equal(copyPlain(s, config).tags[0].en, 'new')
+  assert.match(gbcText(copyLayout(s, { ...config, gbc: 'tags' }, true)), /tags: new/)
+  assert.equal(JSON.stringify(s), original)
+})
+
+test('vision: remap surviving references and reject uncertain speakers', () => {
+  const result = bindVision({ boxes: [{n:2,cid:'A',label:'P1 girl'}, {n:4,speaker:'A',label:'P2 speech'}], relations: [{n:[2,4]}, {n:[1,2]}] } as any)
+  assert.deepEqual(result.relations.map(r => r.n), [[1,2]])
+  assert.equal(result.boxes[1].speaker, undefined)
+  assert.equal(animeTerm('dutch_tilt'), 'dutch angle')
+  assert.equal(animeTerm('>_<'), '>_<')
+  assert.equal(cropPlan(800,2400).length,3)
+  assert.equal(cropPlan(1200,1200).length,4)
+})
 
 const preview = async () => 'data:image/jpeg;base64,YQ=='
 const encode = (text: string) => ({ class_type: 'CLIPTextEncode', inputs: { text } })

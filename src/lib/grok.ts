@@ -5,6 +5,7 @@ import { settings } from './store'
 import type { AiTask } from './types'
 
 export interface ChatOpts {
+  signal?: AbortSignal
   task?: AiTask     // picks the per-feature model from settings.routes (falls back to the main AI)
   model?: string
   temperature?: number
@@ -37,6 +38,7 @@ export async function chat(opts: ChatOpts): Promise<string> {
   }
 
   const res = await fetch('/llm/chat', {
+    signal: opts.signal,
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

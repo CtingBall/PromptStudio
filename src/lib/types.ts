@@ -100,8 +100,8 @@ export interface Settings {
 export const GBC_SECTIONS = ['Subject & Shot', 'Scene', 'Lighting & Color', 'Style & FX']
 export const DEFAULT_GBC_TAIL = 'masterpiece, recent, safe'
 
-export type PromptFormat = 'tags' | 'natural' | 'mixed' | 'gbc'
-export const FORMAT_LABEL: Record<PromptFormat, string> = { tags: '标签', natural: '自然语言', mixed: '标签+自然语言', gbc: 'GBC 图结构' }
+export type PromptFormat = 'tags' | 'natural' | 'mixed' | 'gbc' | 'moss'
+export const FORMAT_LABEL: Record<PromptFormat, string> = { moss: 'MOSS JSON', gbc: 'GBC 图结构', tags: '纯标签', natural: '自然语言', mixed: '标签+自然语言' }
 
 export type AiTask = 'translate' | 'generate' | 'edit' | 'classify' | 'review'
 export interface AiRoute { baseUrl?: string; apiKey?: string; model?: string }

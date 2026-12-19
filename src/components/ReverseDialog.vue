@@ -1,18 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Icon from './Icon.vue'
 import { aiReason } from '../lib/guide'
 import { aiDraft, readReverseFile, type ReverseDraft } from '../lib/reverse'
-import { doc, folders, newSet, settings } from '../lib/store'
+import { buildTags, doc, folders, newSet, settings } from '../lib/store'
 import { FORMAT_LABEL } from '../lib/types'
 import { fileToDataUrl } from '../lib/image'
 import { putImage } from '../lib/imagedb'
 import { uid } from '../lib/tags'
-import { generateSet, type GenResult } from '../lib/translate'
+import { reversePicture, type GenResult } from '../lib/translate'
+import { focuses, detailViews, type Focus } from '../lib/vision'
 import { boxesToRegions, relsToRegions } from '../lib/layout'
 import { genInfo, infoLine } from '../lib/pngmeta'
 
-const emit = defineEmits<{ close: []; select: [id: string]; toast: [msg: string] }>()
+const props = defineProps<{ hidden: boolean }>()
+const emit = defineEmits<{ close: []; minimize: []; select: [id: string]; toast: [msg: string] }>()
 const picker = ref<HTMLInputElement>()
 const panel = ref<HTMLElement>()
 const preview = ref<HTMLImageElement>()
@@ -26,6 +28,11 @@ const details = computed(() => {
   return info && infoLine(info)
 })
 const instruction = ref('')
+const focus = ref<Focus>('auto')
+const detail = ref(false)
+let original: File | undefined
+const lines = computed(() => ai.value?.result.boxes.filter(b => b.kind === 'text') || [])
+const transcript = computed(() => lines.value.map(b => `${b.label || '文字'}${b.speaker ? ' · ' + b.speaker : ''}：${b.text}`).join('\n'))
 const folder = ref('')
 const attach = ref(true)
 const format = ref(settings().genFormat)
@@ -34,11 +41,20 @@ const busy = ref<'read' | 'ai' | 'save' | ''>('')
 const error = ref('')
 const dirty = ref(false)
 const previous = document.activeElement
+let request: AbortController | undefined
+function cancel() {
+  request?.abort()
+  request = undefined
+  busy.value = ''
+  error.value = '已取消反推，草稿已保留。已发送的请求仍可能计费。'
+}
+defineExpose({ cancel, busy, error })
+watch(() => props.hidden, hidden => { if (!hidden) panel.value?.focus() }, { flush: 'post' })
 
 function close() {
   if (busy.value === 'save') return
-  if (busy.value === 'ai' && !confirm('关闭后将丢弃结果，已发出的请求仍可能计费。确定关闭？')) return
-  if (busy.value !== 'ai' && (dirty.value || ai.value) && !confirm('放弃未保存的草稿？')) return
+  if (busy.value === 'ai') return emit('minimize')
+  if ((dirty.value || ai.value) && !confirm('放弃未保存的草稿？')) return
   emit('close')
 }
 
@@ -49,7 +65,9 @@ async function load(files?: FileList | null) {
   busy.value = 'read'
   error.value = ''
   try {
-    const next = await readReverseFile(Array.from(files), fileToDataUrl)
+    const input = Array.from(files)
+    const next = await readReverseFile(input, fileToDataUrl)
+    original = input[0]
     if (file.value) instruction.value = ''
     file.value = next
     ai.value = undefined
@@ -64,7 +82,7 @@ function choose(e: Event) {
   input.value = ''
 }
 function paste(e: ClipboardEvent) {
-  if (!e.clipboardData?.files.length) return
+  if (props.hidden || !e.clipboardData?.files.length) return
   e.preventDefault()
   e.stopPropagation()
   load(e.clipboardData.files)
@@ -74,6 +92,7 @@ onMounted(() => {
   window.addEventListener('paste', paste, true)
 })
 onBeforeUnmount(() => {
+  request?.abort()
   window.removeEventListener('paste', paste, true)
   if (previous instanceof HTMLElement) previous.focus()
 })
@@ -83,18 +102,23 @@ async function run() {
   if (!source || busy.value) return
   if (ai.value && !confirm('重新反推将再次发送图片并替换 AI 草稿，继续吗？')) return
   busy.value = 'ai'
+  const ctrl = request = new AbortController()
   error.value = ''
   try {
     const s = settings()
-    const img = preview.value
-    const canvas = img?.naturalWidth ? { w: img.naturalWidth, h: img.naturalHeight } : undefined
-    const result = await generateSet(s.model, {
-      mode: 'theme', images: [source.image], text: instruction.value.trim(), canvas,
-    }, { rules: s.genRules, format: format.value, banIdentity: s.banIdentity })
+    const images = [source.image, ...(detail.value && original ? await detailViews(original) : [])]
+    ctrl.signal.throwIfAborted()
+    const result = await reversePicture(s.model, images, instruction.value.trim(), { ...s, genFormat: format.value }, focus.value, ctrl.signal)
+    ctrl.signal.throwIfAborted()
     ai.value = { result, draft: aiDraft(result, source.draft.name) }
     useAi.value = true
-  } catch (e) { error.value = '反推失败：' + (e as Error).message }
-  finally { busy.value = '' }
+    if (props.hidden) emit('toast', '图片反推完成，点右下角查看草稿')
+  } catch (e) {
+    if (!ctrl.signal.aborted) {
+      error.value = '反推失败：' + (e as Error).message
+      if (props.hidden) emit('toast', '图片反推失败，点右下角查看')
+    }
+  } finally { if (request === ctrl) { request = undefined; busy.value = '' } }
 }
 async function copy(text: string) {
   if (!text.trim()) return
@@ -112,10 +136,16 @@ async function save() {
     set.negative = d.negative.trim()
     set.folder = folder.value.split('/').map(s => s.trim()).filter(Boolean).join('/') || undefined
     const r = useAi.value && ai.value?.result
+    if (r && d.positive === aiDraft(r, '').positive) {
+      const sections = [...r.sections]
+      if (r.caption && !sections.some(s => s.name === 'Caption')) sections.unshift({ name: 'Caption', tags: [r.caption] })
+      set.tags = buildTags('', sections, true)
+    }
     if (r && r.boxes.length) {
       const ids: string[] = []
       set.regions = boxesToRegions(r.boxes, 0, undefined, ids)
       set.relations = relsToRegions(r.relations, ids)
+      set.chars = [...new Set(r.boxes.flatMap(b => b.cid ? [b.cid] : []))].map(id => ({ id, name: id }))
       const img = preview.value
       if (img?.naturalWidth) set.canvas = { w: img.naturalWidth, h: img.naturalHeight }
     }
@@ -139,7 +169,11 @@ async function save() {
       <div class="row">
         <h3 id="reverse-title"><Icon name="picture" /> 图片反推</h3>
         <span class="spacer" />
-        <button class="ghost sm" :disabled="busy === 'save'" @click="close">关闭</button>
+        <template v-if="busy === 'ai'">
+          <button class="sm" @click="cancel">取消反推</button>
+          <button class="primary sm" @click="emit('minimize')">后台运行</button>
+        </template>
+        <button v-else class="ghost sm" :disabled="busy === 'save'" @click="close">关闭</button>
       </div>
       <p class="guide-note">选图后先看本地草稿，也可用 AI 推测提示词。核对正向词后，将当前草稿保存为新组。</p>
       <div class="workbench">
@@ -167,6 +201,11 @@ async function save() {
                 <option v-for="(label, id) in FORMAT_LABEL" :key="id" :value="id">{{ label }}</option>
               </select>
             </div>
+            <select v-model="focus" aria-label="反推重点" :disabled="!!busy">
+              <option v-for="(label, id) in focuses" :key="id" :value="id">{{ label }}</option>
+            </select>
+            <label><input type="checkbox" v-model="detail" :disabled="!!busy" /> 局部精读 · 小字与密集分镜</label>
+            <small v-if="detail">会额外发送 3–4 张原图局部，费用可能增加。仅适用于支持多图的模型。</small>
             <input v-model="instruction" :disabled="!!busy" placeholder="可选要求，如：着重还原光影" aria-label="反推要求" />
             <small>点击下方按钮会将压缩图和要求发送至配置的视觉模型（{{ model || '未设置' }}），可能产生费用。</small>
             <button class="send" :disabled="!!busy" v-guide="{ reason: !file ? '请先选择、拖入或粘贴一张图片。' : aiReason('generate'), target: !file ? '.target' : undefined }" @click="run">{{ busy === 'ai' ? 'AI 正在分析…' : ai ? '重新发送并反推' : '发送图片并反推' }}</button>
@@ -196,6 +235,15 @@ async function save() {
               <textarea :id="'rev-' + key" v-model="draft[key]" :rows="key === 'positive' ? 7 : 3" :disabled="!!busy" spellcheck="false"
                 :placeholder="key === 'positive' ? '输入或粘贴提示词…' : '可选'" @input="dirty = true"></textarea>
             </template>
+            <details v-if="useAi && lines.length">
+              <summary>校对画面文字 · {{ lines.length }} 条（随画框保存）</summary>
+              <small>□ 表示难辨。原文不混入标签；说话人可在布局中修改。</small>
+              <div v-for="(b, i) in lines" :key="i" class="row">
+                <small>{{ b.label || '文字' }} {{ b.speaker }}</small>
+                <textarea v-model="b.text" :aria-label="`文字 ${i + 1}`" rows="2" :disabled="!!busy" @input="dirty = true" />
+              </div>
+              <button class="sm" @click="copy(transcript)">复制文字与归属</button>
+            </details>
             <small v-if="useAi && ai?.result.removed.length">按角色设置已过滤 {{ ai.result.removed.length }} 项外貌描述</small>
           </template>
           <div v-else class="empty">
@@ -218,7 +266,10 @@ async function save() {
 </template>
 
 <style scoped>
-.reverse { width: 940px; max-height: 92vh; outline: none; }
+.reverse { width: 940px; max-height: 92vh; outline: none; overflow: auto; }
+summary { cursor: pointer; color: var(--accent); }
+details textarea { flex: 1; min-width: 0; margin: 4px 0; }
+details .row small { width: 28%; }
 h3 { margin: 0; }
 .workbench { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 20px; margin: 16px 0; }
 .column { display: flex; flex-direction: column; gap: 10px; min-width: 0; }

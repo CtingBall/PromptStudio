@@ -28,11 +28,14 @@ function llmForwarder(): Plugin {
           return
         }
         const chunks: Buffer[] = []
+        const controller = new AbortController()
+        res.once('close', () => { if (!res.writableEnded) controller.abort() })
         req.on('data', (c: Buffer) => chunks.push(c))
         req.on('end', async () => {
           const body = Buffer.concat(chunks) // binary-safe: image payloads are large
           try {
             const r = await fetch(`${base}/chat/completions`, {
+              signal: controller.signal,
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -45,6 +48,7 @@ function llmForwarder(): Plugin {
             res.setHeader('Content-Type', r.headers.get('content-type') || 'application/json')
             res.end(text)
           } catch (e: any) {
+            if (controller.signal.aborted) return
             res.statusCode = 502
             res.end(JSON.stringify({ error: String(e?.message || e) }))
           }

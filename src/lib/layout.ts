@@ -83,18 +83,18 @@ export interface LayoutBox {
 
 // GBC relations: box numbers (1-based, as in the reply) + sentence
 export interface LayoutRel { n: number[]; text: string }
-export function parseRelations(list: unknown): LayoutRel[] {
+export function parseRelations(list: unknown, limit = 8): LayoutRel[] {
   return (Array.isArray(list) ? list : []).map((r: any) => ({
     n: (Array.isArray(r?.n) ? r.n : Array.isArray(r?.labels) ? r.labels : []).map(Number).filter((v: number) => Number.isInteger(v) && v > 0),
     text: String(r?.text ?? '').trim().slice(0, 400),
-  })).filter((r) => r.n.length >= 2 && r.text).slice(0, 8)
+  })).filter((r) => r.n.length >= 2 && r.text).slice(0, limit)
 }
 
-export function parseLayout(list: unknown): LayoutBox[] {
+export function parseLayout(list: unknown, vision = false): LayoutBox[] {
   const num = (v: unknown) => { const n = Number(v); return Number.isFinite(n) ? n : NaN }
   const str = (v: unknown, max = 600) => String(v ?? '').trim().slice(0, max)
   const arr = Array.isArray(list) ? list : []
-  return arr.map((b: any) => {
+  return arr.map((b: any, i) => {
     let x = num(b?.x), y = num(b?.y), w = num(b?.w), h = num(b?.h)
     const m = Math.max(x, y, w, h)
     const k = m > 100 ? 1000 : m > 1.5 ? 100 : 1 // tolerate 0–1000 / 0–100
@@ -106,11 +106,11 @@ export function parseLayout(list: unknown): LayoutBox[] {
     const desc = str(b?.desc) || (Array.isArray(b?.tags) ? b.tags.map(String).join(', ') : '')
     const n = num(b?.n)
     return {
-      n: Number.isFinite(n) ? n : undefined, kind, x, y, w, h, desc,
+      n: Number.isFinite(n) ? n : vision ? i + 1 : undefined, kind, x, y, w, h, desc,
       cid: kind === 'char' ? str(b?.cid, 4).toUpperCase() || undefined : undefined,
       outfit: kind === 'char' ? str(b?.outfit, 300) || undefined : undefined,
       speaker: kind === 'text' ? str(b?.speaker, 4).toUpperCase() || undefined : undefined,
-      text: kind === 'text' ? str(b?.text, 200) : undefined,
+      text: kind === 'text' ? str(b?.text, vision ? 1000 : 200) : undefined,
       tags: Array.isArray(b?.tags) ? b.tags.map((t: unknown) => str(t, 80)).filter(Boolean).slice(0, 40)
         : typeof b?.tags === 'string' && b?.desc ? str(b.tags, 1200).split(/\s*,\s*/).filter(Boolean) : undefined,
       label: str(b?.label, 40).replace(/[[\]]/g, '') || undefined,
@@ -152,12 +152,12 @@ export function relsToRegions(rels: LayoutRel[], ids: string[]): Relation[] {
 
 export function boxesToRegions(boxes: LayoutBox[], grid = 0, old?: Region[], ids?: string[]): Region[] {
   const sn = (v: number) => (grid ? Math.round(v * grid) / grid : v)
-  const min = grid ? 1 / grid : 0.04
+  const min = grid ? 1 / grid : 0.02
   const regs: Region[] = boxes.map((b) => {
     const prev = old && b.n ? old[b.n - 1] : undefined
     let { x, y, w, h } = prev || b
     if (!prev) {
-      x = sn(x); y = sn(y)
+      x = Math.min(1 - min, sn(x)); y = Math.min(1 - min, sn(y))
       w = Math.max(min, Math.min(1 - x, sn(w))); h = Math.max(min, Math.min(1 - y, sn(h)))
     }
     const r: Region = { id: prev?.id || uidR(), x, y, w, h, kind: b.kind === 'obj' ? undefined : b.kind, text: '' }

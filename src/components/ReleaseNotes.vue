@@ -21,8 +21,8 @@ onMounted(() => {
         <button class="dismiss" aria-label="关闭公告" @click="dialog?.close()">×</button>
       </header>
       <div class="story">
-        <h2 id="release-title">公共区新增管理面板</h2>
-        <p>管理员可在公共区顶部进入面板，巡查公开投稿、处理举报、恢复已隐藏作品。普通浏览和投稿无需令牌。</p>
+        <h2 id="release-title">漫画反推与角色触发词</h2>
+        <p>图片反推可聚焦分镜对白、复杂构图或二次元细节。小字难辨时可开启局部精读，会额外发送 3–4 张裁片，可能增加费用。</p>
         <div class="prints">
           <figure v-for="work in folio.slice(0, 3)" :key="work.name">
             <img :src="work.art" alt="" />
@@ -31,15 +31,15 @@ onMounted(() => {
         </div>
         <div class="features">
           <div>
-            <strong><Icon name="star" />按编号核对作品</strong>
-            <p>查看完整提示词与合集返图，图片按需展开。下架、恢复和驳回都需要再次确认。</p>
+            <strong><Icon name="star" />按角色复制触发词</strong>
+            <p>在复制按钮旁设置角色组合，预览后保存。本机沿用你的选择，原稿不变。</p>
           </div>
           <div>
-            <strong><Icon name="picture" />调整审核界面</strong>
-            <p>在「界面偏好」设置紧凑列表、双栏比例和详情字号。外观仅保存在本机。</p>
+            <strong><Icon name="picture" />MOSS JSON 与 GBC</strong>
+            <p>生成和反推都能选择 MOSS JSON。各写法共用 Danbooru 词汇，人物细节跟随各自的画框。</p>
           </div>
         </div>
-        <p class="recap"><b>连续审核</b> 用 ↑ ↓ 切换投稿，确认操作时按 Esc 可取消。</p>
+        <p class="recap"><b>不用停下等结果</b> 一键生成和图片反推可取消或转到后台，在右下角查看进度。</p>
       </div>
       <footer>
         <button class="ghost" @click="dialog?.close()">继续创作</button>

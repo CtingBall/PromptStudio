@@ -168,7 +168,7 @@ export function deleteFolder(path: string) {
 export const allLabels = computed(() => [...new Set(doc.sets.flatMap((s) => s.labels || []))].sort())
 
 // Build tags: quality prefix (no section) + sectioned tags, deduped.
-export function buildTags(prefix: string, sections: Array<{ name: string; tags: string[] }>): Tag[] {
+export function buildTags(prefix: string, sections: Array<{ name: string; tags: string[] }>, perSection = false): Tag[] {
   const tags: Tag[] = []
   const seen = new Set<string>()
   const push = (raw: string, section?: string) => {
@@ -180,7 +180,10 @@ export function buildTags(prefix: string, sections: Array<{ name: string; tags: 
     tags.push({ id: uid(), en, zh: lookup(en.toLowerCase()), weight, section })
   }
   for (const p of prefix.split(',')) push(p)
-  for (const sec of sections) for (const t of sec.tags) push(t, sec.name)
+  for (const sec of sections) {
+    if (perSection) seen.clear()
+    for (const t of sec.tags) push(t, sec.name)
+  }
   return tags
 }
 

@@ -27,6 +27,7 @@ async function forward(req) {
   try {
     // net.fetch uses Chromium's network stack → honours the system proxy
     const r = await net.fetch(`${base}/chat/completions`, {
+      signal: req.signal,
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body: Buffer.from(await req.arrayBuffer()),

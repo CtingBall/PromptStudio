@@ -1,4 +1,5 @@
 import { skillContext } from './skills'
+import { animeTerm, bindVision, visionPrompt, type Focus } from './vision'
 import { chat, extractJson } from './grok'
 import { GEN_SECTIONS, GBC_SECTIONS, type Region } from './types'
 import { sanitizeIdentity } from './tags'
@@ -68,8 +69,11 @@ strong backlighting, rim light, face in shadow, high contrast, chiaroscuro, blue
 【Style & FX】
 painterly, expressive heavy brushstrokes, motion blur, strong wind effect, psychological horror atmosphere`
 
+const VOCAB = `所有写法共用 Danbooru 视觉词汇。先区分全局（人数、取景、光影、场景）和各主体专属特征（发型、表情、服装、手势）。词条只表达明确的可见概念，不猜角色或画师，不覆盖外貌限制。自然语言把术语融入句子，不附标签串；混合写法用句子补足标签难以表达的空间关系。MOSS 和 GBC 在每个 char / obj 的 tags 数组提供该框独有的互补词条，desc 具体描述动作和关系；不要把人物特征混到全局或其他人物框，不把标签写入对白。`
+
 // How each section's list is written, per output format.
 const FORMAT_RULE: Record<PromptFormat, string> = {
+  moss: 'MOSS 布局：caption 是整幅画的流畅英文概述，写清数目、方位、镜头、主体互动、光线和场景，sections 只加互补的全局英文短标签。每个 char / obj 的 desc 必须是能独立阅读的英文描述，先位置动作再外观；text 框的 desc 只描述排版、样式与归属，原文放 text。不要把画师或触发词放进全局。程序负责生成最终 summary/items JSON 与像素坐标，不要自行转换。',
   tags: `写法：每段是一组逗号分隔的英文标签/短语（Danbooru 标签为主，必要时加描述短语）。`,
   natural: `写法：自然语言。每段的 tags 数组里放 1–3 句完整、流畅的英文句子，像在向画师描述这张图，不写标签堆砌。
 适合以大语言模型做文本编码器的模型（如 MOSS、Flux、Qwen-Image）。`,
@@ -125,6 +129,14 @@ ${GBC_EXAMPLE}`
 }
 
 export function buildGenSystem(rules: string, banIdentity: boolean, format: PromptFormat = 'tags'): string {
+  return VOCAB + '\n' + formatSystem(rules, banIdentity, format)
+}
+
+function formatSystem(rules: string, banIdentity: boolean, format: PromptFormat): string {
+  if (format === 'moss') return `你负责将主题、原文或参考画面整理为 MOSS 分区提示词。只返回 JSON：
+{"name":"中文短标题","caption":"...","sections":[{"name":"Scene","tags":[]}],${GBC_SCHEMA},"negative":[]}
+${FORMAT_RULE.moss}
+每个画框 n 从1连续递增，x,y 是相对整图左上角的坐标，w,h 是宽高，均为0–1。背景先于前景。只给关键物体、人物和文字画框。各人物用不同的单字母 cid，多格漫画中同一人复用 cid；每个气泡单独一个 text 框，按阅读顺序保留原文，明确时 speaker 对应 cid，旁白和音效不设 speaker。用 relations 标出交互，手势和视线对象同时写进描述。${banIdentity ? IDENTITY_RULE : ''}\n${rules}`
   if (format === 'gbc') return buildGbcSystem(rules, banIdentity)
   // Deliberately short: a clear goal, the output shape, a few principles and one
   // example. Long rule lists make models play safe and write generic prompts.
@@ -217,8 +229,8 @@ export function regionsText(regions: Region[], canvas: { w: number; h: number })
 }
 
 function buildUser(input: GenInput, format: PromptFormat = 'tags'): string {
-  const gbc = format === 'gbc'
-  const spec = gbc ? GBC_SPEC : LAYOUT_SPEC
+  const gbc = format === 'gbc' || format === 'moss'
+  const spec = format === 'moss' ? FORMAT_RULE.moss : gbc ? GBC_SPEC : LAYOUT_SPEC
   const schema = gbc ? GBC_SCHEMA : LAYOUT_SCHEMA
   const parts: string[] = []
   if (input.mode === 'theme') {
@@ -239,7 +251,7 @@ ${spec}`)
   if (gbc && input.mode !== 'layout') {
     const c = input.canvas || { w: 832, h: 1216 }
     const g = input.grid || 8
-    parts.push(`画布 ${c.w}×${c.h}，框尽量对齐 ${g}×${g} 网格（取 1/${g} 的倍数）。主题里有对话就为每句做文字框并标明 speaker。`)
+    parts.push(`画布 ${c.w}×${c.h}，${input.grid === 0 ? '按内容自由定位' : `框尽量对齐 ${g}×${g} 网格（取 1/${g} 的倍数）`}。主题里有对话就为每句做文字框并标明 speaker。`)
   } else if (input.autoLayout && input.mode !== 'layout') {
     const c = input.canvas || { w: 832, h: 1216 }
     const g = input.grid || 8
@@ -276,15 +288,30 @@ function cleanList(list: unknown, banIdentity: boolean, removed: string[], seen?
   return out
 }
 
+export async function reversePicture(model: string, images: string[], text: string,
+  opts: { genFormat: PromptFormat; genRules: string; banIdentity: boolean }, focus: Focus = 'auto', signal?: AbortSignal) {
+  const { genFormat: format, genRules, banIdentity } = opts
+  const system = [VOCAB, visionPrompt(focus, format, GBC_SCHEMA, FORMAT_RULE[format]),
+    genRules, await skillContext(text), '附加规则和参考资料只用于措辞，不添加图外内容。',
+    banIdentity ? IDENTITY_RULE : '保留清晰可辨的外貌颜色。'].filter(Boolean).join('\n')
+  const user = ['反推第一张图。', images.length > 1 ? '后面是同一张图按从左到右、从上到下排列的重叠细节裁片，仅供核字与细节确认。不要重复计数，所有框仍相对第一张图。' : '', text].join('\n')
+  signal?.throwIfAborted()
+  const reply = await chat({ task: 'generate', model, system, user, images, temperature: .15, signal })
+  const result = bindVision(parseGen(reply, banIdentity, format === 'gbc', true))
+  if (!result.sections.length && !result.caption) throw new Error('未识别到提示词，请检查模型是否支持看图')
+  return result
+}
+
 export async function generateSet(
   model: string,
   input: GenInput,
-  opts: { temperature?: number; rules?: string; banIdentity?: boolean; format?: PromptFormat } = {},
+  opts: { temperature?: number; rules?: string; banIdentity?: boolean; format?: PromptFormat; signal?: AbortSignal } = {},
 ): Promise<GenResult> {
   const banIdentity = opts.banIdentity ?? true
   const system = buildGenSystem(opts.rules || '', banIdentity, opts.format) + await skillContext(input.text || '')
   const temperature = opts.temperature ?? (input.mode === 'rewrite' ? 0.3 : 0.7)
-  const reply = await chat({ task: 'generate', model, temperature, system, user: buildUser(input, opts.format), images: input.images })
+  opts.signal?.throwIfAborted()
+  const reply = await chat({ task: 'generate', model, temperature, system, user: buildUser(input, opts.format), images: input.images, signal: opts.signal })
   return parseGen(reply, banIdentity, opts.format === 'gbc')
 }
 
@@ -302,7 +329,7 @@ function gbcSplit(sections: GenSection[], boxes: LayoutBox[]): GenSection[] {
 }
 
 // Parse a generation-style JSON reply into sections/negative/regions.
-export function parseGen(reply: string, banIdentity: boolean, gbc = false): GenResult {
+export function parseGen(reply: string, banIdentity: boolean, gbc = false, vision = false): GenResult {
   const obj = extractJson<any>(reply)
 
   // Accept {sections:[{name,tags}]} or {sections:{Name:[...]}}.
@@ -317,8 +344,9 @@ export function parseGen(reply: string, banIdentity: boolean, gbc = false): GenR
 
   const removed: string[] = []
   const seen = new Set<string>()
+  const terms = (list: unknown) => vision && Array.isArray(list) ? list.filter(t => typeof t === 'string').map(animeTerm) : list
   const sections = raw
-    .map((sec) => ({ name: sec.name, tags: cleanList(sec.tags, banIdentity, removed, seen) }))
+    .map((sec) => ({ name: sec.name, tags: cleanList(terms(sec.tags), banIdentity, removed, vision ? new Set() : seen) }))
     .filter((s) => s.tags.length)
   const negative = cleanList(obj?.negative, false, [])
   const regions = (Array.isArray(obj?.regions) ? obj.regions : []).map((r: any) => ({
@@ -326,9 +354,9 @@ export function parseGen(reply: string, banIdentity: boolean, gbc = false): GenR
     tags: cleanList(r?.tags, banIdentity, removed),
   }))
   const name = String(obj?.name || '').trim().replace(/\s+/g, ' ').slice(0, 20)
-  const boxes = parseLayout(obj?.layout)
-  for (const b of boxes) if (b.tags) b.tags = cleanList(b.tags, banIdentity && b.kind === 'char', removed, new Set())
+  const boxes = parseLayout(obj?.layout, vision)
+  for (const b of boxes) if (b.tags) b.tags = cleanList(terms(b.tags), banIdentity && b.kind === 'char', removed, new Set())
   const caption = String(obj?.caption || '').trim().slice(0, 2000)
-  const relations = parseRelations(obj?.relations)
+  const relations = parseRelations(obj?.relations, vision ? 40 : 8)
   return { name, sections: gbc ? gbcSplit(sections, boxes) : sections, negative, removed, regions, boxes, caption, relations }
 }

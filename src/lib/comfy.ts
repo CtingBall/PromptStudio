@@ -4,6 +4,7 @@
 // Normalized coords are resolution-independent, so the workflow's own width/height still apply.
 import type { Char, PromptSet, Region } from './types'
 import { textBoxDesc, charBoxDesc } from './layout'
+import { animeTerm } from './vision'
 
 export interface ComfyElement { type: 'obj' | 'text'; bbox: number[]; desc: string; text?: string }
 
@@ -11,14 +12,31 @@ const g = (v: number) => Math.max(0, Math.min(1000, Math.round(v * 1000)))
 
 // caption sent for a box
 export function boxDesc(r: Region, all: Region[], chars?: Char[]): string {
+  if (r.kind === 'char' && 'copyCaption' in r) return r.text
   return r.kind === 'text' ? textBoxDesc(r, all, chars) : r.kind === 'char' ? charBoxDesc(r, chars) : r.text
+}
+
+function mossCaption(r: Region, regions: Region[], chars?: Char[]) {
+  const desc = boxDesc(r, regions, chars)
+  if (r.kind === 'text' || !r.tags) return desc
+  const key = (s: string) => animeTerm(s).toLowerCase().replace(/\s+/g, ' ')
+  const seen = new Set(desc.split(/[,，]/).map(key))
+  const prose = ' ' + desc.toLowerCase().replace(/[_\s.,!?;:]+/g, ' ') + ' '
+  const extra = r.tags.split(/[,，]/).map(animeTerm).filter(t => {
+    const k = key(t)
+    if (!k || seen.has(k) || prose.includes(` ${k} `)) return false
+    seen.add(k)
+    return true
+  })
+  if (!extra.length) return desc
+  return desc + (!desc ? '' : /[.!?]$/.test(desc) ? ' ' : ', ') + extra.join(', ')
 }
 
 export function regionsToElements(regions: Region[], chars?: Char[]): ComfyElement[] {
   return regions.map((r) => {
     const bbox = [g(r.y), g(r.x), g(r.y + r.h), g(r.x + r.w)]
     if (r.kind === 'text') return { type: 'text', bbox, text: r.text, desc: boxDesc(r, regions, chars) }
-    return { type: 'obj', bbox, desc: boxDesc(r, regions, chars) }
+    return { type: 'obj', bbox, desc: mossCaption(r, regions, chars) }
   })
 }
 
@@ -55,6 +73,7 @@ export function gbcText(s: PromptSet, tail = ''): string {
 }
 
 function gbcLabel(r: Region, chars?: Char[]): string {
+  if (r.kind === 'char' && 'copyCaption' in r) return r.label || r.cid || 'character'
   if (r.kind === 'text') return 'text'
   if (r.kind === 'char') { const c = chars?.find((x) => x.id === r.cid); return c?.trigger || c?.name || r.label || 'character' }
   return r.label || (r.text || 'object').split(/[,.]/)[0].split(/\s+/).slice(0, 3).join(' ').toLowerCase()
@@ -67,14 +86,14 @@ function gbcDesc(r: Region, all: Region[], chars?: Char[]): string {
     const q = `text "${r.text || ''}"`
     return !d ? q : /[.!?]$/.test(d) ? `${d} The ${q}.` : `${d}, ${q}`
   }
-  if (r.kind !== 'char') return r.text
+  if (r.kind !== 'char' || 'copyCaption' in r) return r.text
   const c = chars?.find((x) => x.id === r.cid)
   const outfit = (r.outfit || '').trim()
   return [c?.guide, outfit ? (/^(wearing|dressed|in )/i.test(outfit) ? outfit : 'wearing ' + outfit) : '', (r.text || '').trim()].filter(Boolean).join(', ')
 }
 
 function gbcBoxTags(r: Region, chars?: Char[]): string {
-  const c = r.kind === 'char' ? chars?.find((x) => x.id === r.cid) : undefined
+  const c = r.kind === 'char' && !('copyCaption' in r) ? chars?.find((x) => x.id === r.cid) : undefined
   const list = [c?.trigger, ...(r.tags || '').split(',')].map((t) => (t || '').trim()).filter(Boolean)
   return Array.from(new Map(list.map((t) => [t.toLowerCase(), t])).values()).join(', ')
 }
@@ -91,7 +110,7 @@ export function mossJson(s: PromptSet, caption: string, firstLine = ''): string 
   const regs = s.regions || []
   const items = regs.map((r) => {
     const label = r.kind === 'text' ? 'text' : r.kind === 'char' ? 'character' : 'object'
-    const it: Record<string, unknown> = { label, caption: boxDesc(r, regs, s.chars) }
+    const it: Record<string, unknown> = { label, caption: mossCaption(r, regs, s.chars) }
     if (label === 'text') it.text = r.text
     it.bbox = [Math.floor(r.y * H) - (H >> 1), Math.floor(r.x * W) - (W >> 1),
       Math.ceil((r.y + r.h) * H) - (H >> 1), Math.ceil((r.x + r.w) * W) - (W >> 1)]

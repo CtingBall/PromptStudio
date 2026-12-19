@@ -10,7 +10,7 @@ import { doc, touch, snapshot, promptText, buildTags, dedupe, settings, newSet, 
 import { aiEdit, aiVariants, aiClassify, aiReview, aiCritique, translateSetMissing, QUICK_ACTIONS, ctxOf, type ReviewResult } from '../lib/ai'
 import { boxesToRegions, relsToRegions } from '../lib/layout'
 import type { Region, Relation } from '../lib/types'
-import { generateSet, type GenResult } from '../lib/translate'
+import { reversePicture, type GenResult } from '../lib/translate'
 import { getImage } from '../lib/imagedb'
 import Icon from './Icon.vue'
 import { markUsed, isNew } from '../lib/usage'
@@ -92,14 +92,18 @@ function undoLast() {
   undo.value = null
 }
 
-function addSetFrom(from: PromptSet, r: GenResult, name: string): PromptSet {
+function addSetFrom(from: PromptSet, r: GenResult, name: string, picture?: HTMLImageElement): PromptSet {
   const s = newSet(r.name || name)
-  s.tags = buildTags(settings().genPrefix, sectionsOf(r))
+  s.tags = buildTags(settings().genPrefix, sectionsOf(r), !!picture)
   s.negative = withNeg(settings().genNegative, r)
   s.category = from.category
   s.folder = from.folder
   s.labels = from.labels ? [...from.labels] : undefined
-  if (from.regions?.length) {
+  if (picture) {
+    Object.assign(s, layoutOf(r))
+    s.canvas = { w: picture.naturalWidth, h: picture.naturalHeight }
+    s.chars = [...new Set(r.boxes.flatMap(b => b.cid ? [b.cid] : []))].map(id => ({ id, name: id }))
+  } else if (from.regions?.length) {
     if (r.boxes.length) {
       const l = layoutOf(r, from.regions)
       s.regions = l.regions
@@ -110,7 +114,7 @@ function addSetFrom(from: PromptSet, r: GenResult, name: string): PromptSet {
     }
     s.canvas = from.canvas ? { ...from.canvas } : undefined
   }
-  if (from.chars) s.chars = JSON.parse(JSON.stringify(from.chars))
+  if (!picture && from.chars) s.chars = JSON.parse(JSON.stringify(from.chars))
   doc.sets.unshift(s)
   if (settings().autoTranslate) translateSetMissing(s).catch(() => {})
   return s
@@ -155,9 +159,11 @@ function reverseImage(id: string) {
     const img = await getImage(id)
     if (!img) throw new Error('找不到图片')
     const s0 = settings()
-    const r = await generateSet(s0.model, { mode: 'theme', text: instruction.value.trim(), images: [img] },
-      { rules: s0.genRules, banIdentity: s0.banIdentity, format: s0.genFormat })
-    const s = addSetFrom(set, r, `${set.name} 反推`)
+    const picture = new Image()
+    picture.src = img
+    await picture.decode()
+    const r = await reversePicture(s0.model, [img], instruction.value.trim(), s0)
+    const s = addSetFrom(set, r, `${set.name} 反推`, picture)
     s.shots = [{ id, at: Date.now() }]
     emit('select', s.id)
   })

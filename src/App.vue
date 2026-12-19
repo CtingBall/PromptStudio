@@ -6,6 +6,8 @@ import { ui, THEMES, dragSplit, clampW } from './lib/ui'
 import TagChip from './components/TagChip.vue'
 import GenerateDialog from './components/GenerateDialog.vue'
 import ReverseDialog from './components/ReverseDialog.vue'
+import CopyRolesDialog from './components/CopyRolesDialog.vue'
+import { copyLayout, copyPlain, loadRoles } from './lib/copyRoles'
 import { defineAsyncComponent } from 'vue'
 const CommunityDialog = defineAsyncComponent(() => import('./components/CommunityDialog.vue'))
 import ReleaseNotes from './components/ReleaseNotes.vue'
@@ -47,6 +49,23 @@ const current = computed<PromptSet | undefined>(() => doc.sets.find((s) => s.id 
 
 const newTagText = ref('')
 const showGen = ref(false)
+const showRoles = ref(false)
+const roles = ref(loadRoles())
+const copyModes = ['分段提示词', 'MOSS JSON', 'GBC', '单行提示词', 'ComfyUI 框数据']
+const copyMode = ref(localStorage.getItem('ps-copy-mode') || copyModes[0])
+function primaryCopy() {
+  if (copyMode.value === 'MOSS JSON') return copyMoss()
+  if (copyMode.value === 'GBC') return copyGbc()
+  if (copyMode.value === 'ComfyUI 框数据') return copyComfy()
+  return copyPrompt(copyMode.value !== '单行提示词')
+}
+function rememberMode() {
+  try { localStorage.setItem('ps-copy-mode', copyMode.value) } catch { flash('复制格式仅本次有效') }
+}
+const genRef = ref<InstanceType<typeof GenerateDialog>>()
+const reverseRef = ref<InstanceType<typeof ReverseDialog>>()
+const genBack = ref(false)
+const reverseBack = ref(false)
 const showSettings = ref(false)
 const busyMsg = ref('')
 const toast = ref('')
@@ -283,10 +302,10 @@ async function copyText(text: string, label: string) {
 }
 function copyPair() {
   const source = current.value
-  if (source) return copyText([promptText(source, false), source.negative.trim() && 'Negative prompt: ' + source.negative.trim()].filter(Boolean).join('\n'), '正负向提示词')
+  if (source) return copyText([promptText(copyPlain(source, roles.value), false), source.negative.trim() && 'Negative prompt: ' + source.negative.trim()].filter(Boolean).join('\n'), '正负向提示词')
 }
 async function copyPrompt(headers = true) {
-  if (current.value) await copyText(promptText(current.value, headers), headers ? '分段提示词' : '单行提示词')
+  if (current.value) await copyText(promptText(copyPlain(current.value, roles.value), headers), headers ? '分段提示词' : '单行提示词')
 }
 
 // Chips grouped by section so the 【Section】 layout is visible while editing.
@@ -513,7 +532,7 @@ async function copyBboxes() {
   const s = current.value
   if (!s?.regions?.length) return
   try {
-    await navigator.clipboard.writeText(bboxJson(s))
+    await navigator.clipboard.writeText(bboxJson(copyLayout(s, roles.value)))
     markCopied(s); burstHere()
     flash('已复制框坐标 JSON')
   } catch (e: any) {
@@ -560,7 +579,7 @@ async function copyGbc() {
   const s = current.value
   if (!s || (!s.tags.length && !s.regions?.length)) return
   try {
-    await navigator.clipboard.writeText(gbcText(s, settings().gbcTail ?? DEFAULT_GBC_TAIL))
+    await navigator.clipboard.writeText(gbcText(copyLayout(s, roles.value, true), settings().gbcTail ?? DEFAULT_GBC_TAIL))
     markCopied(s); burstHere()
     flash('已复制 GBC 格式：直接粘进正向提示词（MOSS-Image-heal 等）')
   } catch (e: any) {
@@ -571,7 +590,7 @@ async function copyMoss() {
   const s = current.value
   if (!s || (!s.tags.length && !s.regions?.length)) return
   try {
-    await navigator.clipboard.writeText(mossJson(s, promptText(s, false), doc.settings.firstLine || ''))
+    await navigator.clipboard.writeText(mossJson(copyLayout(s, roles.value), promptText(s, false), doc.settings.firstLine || ''))
     markCopied(s); burstHere()
     const w = checkLayout(s.regions || [])
     flash('已复制 MOSS 布局 JSON：直接粘进正向提示词（文本编码器）' + (w.length ? '。⚠ ' + w.join('；') : ''), w.length ? 7000 : 3500)
@@ -583,7 +602,7 @@ async function copyComfy() {
   const s = current.value
   if (!s?.regions?.length) return
   try {
-    await navigator.clipboard.writeText(elementsJson(s))
+    await navigator.clipboard.writeText(elementsJson(copyLayout(s, roles.value)))
     markCopied(s); burstHere()
     const w = checkLayout(s.regions || [])
     flash('已复制：粘进文本节点 → 接到 Create Bounding Boxes 的 bboxes' + (w.length ? '。⚠ ' + w.join('；') : ''), w.length ? 7000 : 3500)
@@ -734,7 +753,11 @@ function clampMaxImages() {
             </div>
           </div>
           <div class="hero-act">
-            <button v-guide="tagGuide" class="primary big" data-tour="copy" title="复制分段提示词，拿去跑图（会标记为「跑过」）" @click="copyPrompt(true)"><Icon name="clipboard" /> 复制提示词</button>
+            <button :class="{ primary: roles.enabled }" @click="showRoles = true">角色触发词 · {{ roles.enabled ? '已开启' : '设置' }}</button>
+            <div class="row">
+              <select class="sm" aria-label="默认复制格式" v-model="copyMode" @change="rememberMode"><option v-for="m in copyModes" :key="m">{{ m }}</option></select>
+              <button v-guide="copyMode === 'ComfyUI 框数据' ? boxGuide : ['MOSS JSON','GBC'].includes(copyMode) && current.regions?.length ? null : tagGuide" class="primary big" data-tour="copy" :title="'复制' + copyMode" @click="primaryCopy"><Icon name="clipboard" /> 复制提示词</button>
+            </div>
             <div class="btn-group">
               <button v-guide="tagGuide" title="复制成一行，没有分段标题" @click="copyPrompt(false)">单行</button>
               <button v-guide="current.negative.trim() ? null : tagGuide" title="一起复制正向与负向提示词，留空的部分会跳过" @click="copyPair">正负向</button>
@@ -993,9 +1016,26 @@ function clampMaxImages() {
     <TransferDialog v-if="xfer" :mode="xfer" :preselect="xferIds" :current="selectedId"
       @close="xfer = ''" @toast="flash" @select="reveal" />
     <Credits />
-    <ReverseDialog v-if="panel === 'reverse'" @toast="flash" @select="reveal" @close="panel = ''" />
+    <CopyRolesDialog v-if="showRoles && current" :set="current" :config="roles" @close="showRoles = false" @save="roles = $event; showRoles = false; flash('已保存本机复制偏好')" />
+    <div v-if="(reverseBack || genBack) && !panel && !showGen" class="ai-dock" aria-live="polite">
+      <div class="row" v-if="reverseBack">
+        <button @click="panel = 'reverse'">图片反推 · {{ reverseRef?.busy ? '运行中' : reverseRef?.error ? '查看状态' : '查看草稿' }}</button>
+        <button v-if="reverseRef?.busy" @click="reverseRef.cancel()">取消反推</button>
+      </div>
+      <div class="row" v-if="genBack">
+        <button @click="showGen = true">一键生成 · {{ genRef?.busy ? '运行中' : genRef?.ready ? '查看结果' : '查看状态' }}</button>
+        <button v-if="genRef?.busy" @click="genRef.cancel()">取消生成</button>
+      </div>
+    </div>
+    <ReverseDialog v-if="panel === 'reverse' || reverseBack" ref="reverseRef" v-show="panel === 'reverse'" :hidden="panel !== 'reverse'"
+      @minimize="reverseBack = true; panel = ''" @toast="flash" @select="reveal" @close="reverseBack = false; panel = ''" />
     <CommunityDialog v-if="panel === 'community' || panel === 'publish'" :start-publish="panel === 'publish'" :current="current" @toast="flash" @select="reveal" @close="panel = ''" />
     <ShareDialog v-if="showShare" :current="selectedId" @close="showShare = false" @toast="flash" @select="reveal" />
-    <GenerateDialog v-if="showGen" :initial-mode="genMode" :initial-raw="genRaw" @close="showGen = false" @apply="applyGenerated" />
+    <GenerateDialog v-if="showGen || genBack" ref="genRef" v-show="showGen" :hidden="!showGen" :initial-mode="genMode" :initial-raw="genRaw"
+      @minimize="genBack = true; showGen = false" @toast="flash" @close="genBack = false; showGen = false" @apply="genBack = false; applyGenerated($event)" />
   </div>
 </template>
+
+<style scoped>
+.ai-dock { position: fixed; right: 16px; bottom: 16px; z-index: 30; padding: 8px; border: 1px solid var(--accent); background: var(--panel); border-radius: 12px; display: grid; gap: 6px; }
+</style>
