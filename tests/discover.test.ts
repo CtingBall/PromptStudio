@@ -1,11 +1,23 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { members, parameters } from '../src/lib/discover.ts'
+import { members, parameters, publicationRange } from '../src/lib/discover.ts'
 import { defaults, discover, readShelf, workId, type Work, pack, unpack, albumView, assignWork } from '../src/lib/discover.ts'
 
 const first: Work = { name:'春', nickname:'A', tags:[{en:'cherry',weight:1}], negative:'', category:'SAFE', art:'local.svg', collection:'四季' }
 const post: Work = { name:'云', nickname:'B', tags:[{en:'Cloud',weight:1.2, section:'天空'}, {en:'blue',weight:1}], negative:'blur', category:'SAFE', number:1, created:'2026-12-17' }
 const items: Work[] = [first,post,{...post,category:'NSFW',number:2}]
+test('按本地发布日期含首尾筛选；支持单端、同日、反向、清除和组合检索', () => {
+  const dateFrom = '2026-03-08', dateTo = dateFrom
+  const start = new Date(2026,2,8).getTime(), next = new Date(2026,2,9).getTime()
+  assert.deepEqual(publicationRange({ dateFrom, dateTo }), { start, end: next - 1 })
+  const dated = [start - 1, start, next - 1, next].map((ms,i) => ({ ...post, number:i+1, created:new Date(ms).toISOString() }))
+  const all = [first,...dated]
+  assert.deepEqual(discover(all, { ...defaults(), dateFrom, dateTo, query:'cloud', weighted:true }), dated.slice(1,3))
+  assert.deepEqual(discover(all, { ...defaults(), dateFrom }), dated.slice(1))
+  assert.deepEqual(discover(all, { ...defaults(), dateTo }), dated.slice(0,3))
+  assert.deepEqual(discover(all, { ...defaults(), dateFrom, dateTo:'2026-03-07' }), [])
+  assert.deepEqual(discover(all, defaults()), all)
+})
 test('合集目录与收藏往返：保留顺序和分级，允许按第二组内容检索',()=>{
   const rich = {...post,firstName:'天光',bundle:[{name:'雨夜',negative:'fog',tags:[{en:'rain',weight:1}]}]}
   const restored = unpack(pack([rich],[]),[]).items

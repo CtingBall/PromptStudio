@@ -109,7 +109,7 @@ export const AI_TASKS: Array<{ id: AiTask; label: string; hint: string }> = [
   { id: 'translate', label: '翻译', hint: '标签中英互译，便宜快速的模型就够' },
   { id: 'generate', label: '一键生成 / 反推', hint: '写提示词，用最强的；带参考图时要能看图' },
   { id: 'edit', label: 'AI 修改 / 变体', hint: '按要求改写已有提示词' },
-  { id: 'classify', label: '自动整理', hint: '分级、文件夹、标签、起名' },
+  { id: 'classify', label: '自动整理', hint: '只整理分级、文件夹、组标签' },
   { id: 'review', label: '诊断 / 返图检查', hint: '返图检查需要能看图的模型' },
 ]
 

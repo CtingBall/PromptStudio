@@ -22,13 +22,26 @@ export function parameters(p: Work) {
     ['宽度',!v.height ? v.width : undefined],['高度',!v.width ? v.height : undefined],['种子',v.seed]]
     .filter(([,value]) => value != null).map(([label,value]) => [String(label),String(value)])
 }
-export type Filters = { category: Category | 'ALL'; query: string; format: string; negative: boolean; weighted: boolean; order: string }
+export type Filters = { category: Category | 'ALL'; query: string; format: string; negative: boolean; weighted: boolean; order: string; dateFrom: string; dateTo: string }
 export function defaults(): Filters {
-  return { category: 'ALL', query: '', format: '', negative: false, weighted: false, order: '' }
+  return { category: 'ALL', query: '', format: '', negative: false, weighted: false, order: '', dateFrom: '', dateTo: '' }
+}
+// Date-only ISO strings parse as UTC. Use local midnights, even on 23/25-hour days.
+export function publicationRange({ dateFrom, dateTo }: Pick<Filters, 'dateFrom' | 'dateTo'>) {
+  const start = dateFrom ? Date.parse(dateFrom + 'T00:00:00') : -Infinity
+  const end = dateTo ? Date.parse(dateTo + 'T23:59:59.999') : Infinity
+  return { start, end }
 }
 export function discover(items: Work[], f: Filters) {
   const q = f.query.toLowerCase().trim()
+  const { start, end } = publicationRange(f)
+  function inRange(p: Work) {
+    if (!f.dateFrom && !f.dateTo) return true
+    const time = Date.parse(p.created ?? '')
+    return time >= start && time <= end
+  }
   const result = items.filter(p => (f.category === 'ALL' || p.category === f.category) &&
+    inRange(p) &&
     (!f.format || (f.format === 'shot' ? !!(p.preview || p.partImages) : f.format === 'art' ? !!p.art :
       f.format === 'bundle' ? !!p.bundle : f.format === 'multi' ? !!p.extras?.length || (p.partImages?.filter(Boolean).length ?? 0) + Number(!!p.preview) > 1 :
       f.format === 'params' ? !!p.params : !workCover(p))) &&

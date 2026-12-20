@@ -9,6 +9,7 @@ import { imgSrc } from '../lib/imagedb'
 import { genInfo } from '../lib/pngmeta'
 import LayoutMini from './LayoutMini.vue'
 import { aiClassify } from '../lib/ai'
+import { applyFiling, organizationKey } from '../lib/organize'
 import { ui } from '../lib/ui'
 import Icon from './Icon.vue'
 import { setStatus, STATUS_INFO, STATUS_ORDER, markUsed, isNew, type SetStatus } from '../lib/usage'
@@ -268,18 +269,21 @@ const classifyReason = computed(() => {
 async function bulkClassify() {
   if (aiBusy.value || classifyReason.value) return
   const list = selSets()
+  if (!list.length || !confirm(`整理 ${list.length} 组的分级、文件夹和组标签？不会更改组名和提示词。`)) return
+  let done = 0
   for (let i = 0; i < list.length; i++) {
     aiBusy.value = `AI 整理 ${i + 1}/${list.length}`
     try {
+      const before = organizationKey(list[i])
       const r = await aiClassify(promptText(list[i], true), folders.value, allLabels.value)
-      if (r.rating) list[i].category = r.rating
-      if (r.folder) list[i].folder = r.folder
-      list[i].labels = [...new Set([...(list[i].labels || []), ...r.labels])]
-      if (r.name) list[i].name = r.name
+      if (!doc.sets.includes(list[i]) || organizationKey(list[i]) !== before) continue
+      applyFiling(list[i], r)
       touch(list[i])
-    } catch (e: any) { emit('toast', 'AI 整理失败：' + (e?.message || e)); break }
+      done++
+    } catch (e: any) { aiBusy.value = ''; emit('toast', `已整理 ${done}/${list.length} 组，整理中止：` + (e?.message || e)); return }
   }
   aiBusy.value = ''
+  emit('toast', done === list.length ? `已整理 ${done} 组，提示词未改动` : `已整理 ${done} 组，跳过 ${list.length - done} 个已变化的组`)
 }
 function deleteSelected() {
   const ids = sel.value, fs = selFolders.value
@@ -590,7 +594,7 @@ function ctxOpen(k: string) { if (k) isFolderKey(k) ? openFolder(folderOf(k)) : 
         <template v-if="sel.length">
           <button class="ghost sm" @click="beginBatch('添加标签')">+标签</button>
           <button class="ghost sm" @click="beginBatch('移除标签')">−标签</button>
-          <button class="ghost sm" title="将提示词、文件夹和标签发给 AI，直接更新名称、分级、文件夹和标签" :disabled="!!aiBusy" v-guide="{ reason: classifyReason }" @click="bulkClassify">{{ aiBusy || '✨AI 整理' }}</button>
+          <button class="ghost sm" title="仅整理分级、文件夹和组标签，保留组名与提示词" :disabled="!!aiBusy" v-guide="{ reason: classifyReason }" @click="bulkClassify">{{ aiBusy || '✨AI 整理' }}</button>
           <button class="ghost sm" title="合并提示词并去重，保留原组" v-guide="{ reason: sel.length < 2 ? '用「勾选」或 Ctrl 加选，至少选两组才能合并。' : '', target: '.side-list' }" @click="bulkMerge">合并</button>
           <button class="ghost sm" @click="emit('export', sel)">导出</button>
         </template>

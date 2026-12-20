@@ -33,6 +33,9 @@ svg { width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.8;
 .find { margin-left:auto; border:1px solid var(--border); border-radius:11px; background:var(--panel); flex:0 1 300px; min-width:185px; gap:0 }
 .find input { flex:1; border:none; background:transparent }
 .find:focus-within { border-color:var(--accent) }
+.dates { flex-basis:100%; font-size:.93em; gap:8px }
+.dates input { width:auto; max-width:100%; padding:4px 8px; background:var(--panel) }
+.dates button { min-height:28px; padding:3px 6px }
 .status { font-size:.89em; color:var(--muted); margin-bottom:10px; overflow-wrap:anywhere }
 .status button { min-height:28px; padding:3px 6px }
 .tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,clamp(242px,19vw,370px)),1fr)); gap:20px }

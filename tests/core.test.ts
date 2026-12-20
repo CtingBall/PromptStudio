@@ -6,6 +6,33 @@ import { parseChars, parseLayout, charBoxDesc, textBoxDesc } from '../src/lib/la
 import { parseGenMeta } from '../src/lib/pngmeta.ts'
 import { mossJson, gbcText } from '../src/lib/comfy.ts'
 import { fmtDate } from '../src/lib/date.ts'
+import { editedField } from '../src/lib/tags.ts'
+import { applyFiling, filingSuggestion, draftKey, organizationKey } from '../src/lib/organize.ts'
+
+test('leaving a tag untouched preserves original whitespace; stale input is ignored', () => {
+  const caption = '  first line\n  second line  '
+  assert.equal(editedField(caption, caption, caption), undefined)
+  assert.equal(editedField('更新', '原译', '草稿'), undefined)
+  assert.equal(editedField('原译', '原译', ' 新译 '), '新译')
+  assert.equal(editedField(caption, caption, 'a\nb'), 'a\nb')
+})
+
+test('filing whitelists metadata, ignores model rewrites and preserves both prompts and layout', () => {
+  const s: any = {name:'原名', tags:[{en:'a\nb',zh:'原译',weight:1.3,note:'备注',section:'Caption'}], negative:'bad hands', regions:[{text:'原框'}], category:'SFW', labels:['原标签']}
+  const before = draftKey(s), key = organizationKey(s), original = s.tags
+  const suggestion = filingSuggestion({name:'改名',tags:[],negative:'',regions:[],rating:'?',folder:' 场景 / 城市 ',labels:[{},'夜','夜','原标签']})
+  assert.equal(organizationKey(s), key)
+  applyFiling(s, suggestion)
+  assert.equal(draftKey(s),before)
+  assert.equal(s.tags,original)
+  assert.notEqual(organizationKey(s),key)
+  assert.deepEqual(s.labels,['原标签','夜'])
+  assert.equal(s.category,'SFW')
+  assert.equal(s.folder,'场景/城市')
+  assert.throws(() => filingSuggestion({name:'只返回名字'}))
+  s.tags[0].en = '用户新改动'
+  assert.notEqual(draftKey(s),before)
+})
 
 const noZh = () => ''
 

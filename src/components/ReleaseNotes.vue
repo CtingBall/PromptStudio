@@ -21,8 +21,8 @@ onMounted(() => {
         <button class="dismiss" aria-label="关闭公告" @click="dialog?.close()">×</button>
       </header>
       <div class="story">
-        <h2 id="release-title">漫画反推与角色触发词</h2>
-        <p>图片反推可聚焦分镜对白、复杂构图或二次元细节。小字难辨时可开启局部精读，会额外发送 3–4 张裁片，可能增加费用。</p>
+        <h2 id="release-title">整理分级，保留原稿</h2>
+        <p>自动分级整理先显示预览，确认后只更新分级、文件夹和组标签。单组与批量整理都保留组名和提示词。</p>
         <div class="prints">
           <figure v-for="work in folio.slice(0, 3)" :key="work.name">
             <img :src="work.art" alt="" />
@@ -31,15 +31,15 @@ onMounted(() => {
         </div>
         <div class="features">
           <div>
-            <strong><Icon name="star" />按角色复制触发词</strong>
-            <p>在复制按钮旁设置角色组合，预览后保存。本机沿用你的选择，原稿不变。</p>
+            <strong><Icon name="search" />按发布日期找作品</strong>
+            <p>在公共区的发现和我的收藏中，按本地日期筛选作品。可只选起始或结束日期，也可叠加关键词和分级。</p>
           </div>
           <div>
-            <strong><Icon name="picture" />MOSS JSON 与 GBC</strong>
-            <p>生成和反推都能选择 MOSS JSON。各写法共用 Danbooru 词汇，人物细节跟随各自的画框。</p>
+            <strong><Icon name="picture" />编辑器换新</strong>
+            <p>四套主题更新配色与细节。诊断和整理与改写操作分开，减少误触。</p>
           </div>
         </div>
-        <p class="recap"><b>不用停下等结果</b> 一键生成和图片反推可取消或转到后台，在右下角查看进度。</p>
+        <p class="recap"><b>原文保护</b> 修复编辑译文时英文换行被合并的问题。AI 改写期间若原稿有变，旧结果不会覆盖新内容。</p>
       </div>
       <footer>
         <button class="ghost" @click="dialog?.close()">继续创作</button>

@@ -3,6 +3,7 @@ import { generateKeyPairSync, verify } from 'node:crypto'
 import assert from 'node:assert/strict'
 import worker from '../community/worker.ts'
 import gateway from '../community/gateway/public/_worker.js'
+import { defaults, discover, publicationRange } from '../src/lib/discover.ts'
 import { communityKey, communityOrigin, importPost, listPosts, makePreview, positive, publicPost, sendPost } from '../src/lib/community.ts'
 
 const origin = 'https://worker.example'
@@ -223,6 +224,55 @@ test('search is paginated and scoped; invalid qualifiers, size and category reje
   assert.equal((await worker.fetch(write({ ...post, category: null }), env)).status, 400)
   assert.equal((await worker.fetch(write('x'.repeat(50000)), env)).status, 413)
   assert.equal(upstream.mock.callCount(), 2)
+})
+
+test('日期搜索与分级、关键词、分页联动；单边范围也走 GitHub 搜索', async t => {
+  const from = '2025-12-31T16:00:00Z', to = '2026-01-01T15:59:59Z'
+  const queries: string[] = []
+  mockGitHub(t, url => {
+    const { pathname, searchParams } = new URL(url)
+    assert.equal(pathname, '/search/issues')
+    assert.equal(searchParams.get('page'), '2')
+    queries.push(searchParams.get('q')!)
+    return Response.json({ items:[issue], total_count:21 })
+  })
+  for (const filter of [`from=${from}&to=${to}&q=garden`, `from=${from}`, `to=${to}`]) {
+    const data = await (await worker.fetch(get(`?page=2&category=SAFE&${filter}`), env)).json()
+    assert.equal(data.dateSearch, true)
+    assert.equal(data.more, true)
+    assert.equal(data.items.length, 1)
+  }
+  assert.ok(queries[0].includes(`label:SAFE created:${from}..${to} in:title,body "garden"`))
+  assert.ok(queries[1].endsWith(`created:>=${from}`))
+  assert.ok(queries[2].endsWith(`created:<=${to}`))
+  for (const filter of [`from=${to}&to=${from}`, 'from=2026-02-30T00:00:00Z', `to=${to}%20label:test`]) {
+    assert.equal((await worker.fetch(get('?' + filter), env)).status, 400)
+  }
+})
+
+test('旧站点按本地日界线逐页筛选，首屏无结果仍可翻页，清除日期后不传范围', async t => {
+  const filters = { ...defaults(), dateFrom:'2026-01-01', dateTo:'2026-01-01' }
+  const range = publicationRange(filters)
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const params = new URL(url).searchParams
+    if (!params.get('q')) {
+      assert.ok(!params.has('from') && !params.has('to'))
+      return Response.json({ items:[], more:false })
+    }
+    assert.equal(params.get('q'), 'garden')
+    assert.equal(Date.parse(params.get('from')!), range.start)
+    assert.equal(Date.parse(params.get('to')!), range.end - 999)
+    const more = params.get('page') === '1'
+    const created = new Date(more ? range.end + 1 : range.start).toISOString()
+    return Response.json({ items:[{ ...post, number:more ? 2 : 1, created }], more })
+  })
+  const a = await listPosts(origin, 'SAFE', 'garden', 1, range)
+  assert.ok(a.localDates && a.more)
+  assert.deepEqual(discover(a.items, filters), [])
+  const b = await listPosts(origin, 'SAFE', 'garden', 2, range)
+  assert.equal(b.more, false)
+  assert.deepEqual(discover([...a.items,...b.items], filters), b.items)
+  assert.deepEqual(await listPosts(origin, 'ALL', '', 1, publicationRange(defaults())), { items:[], more:false })
 })
 
 test('invalid configuration and broad or expired grants never reach Issues', async t => {

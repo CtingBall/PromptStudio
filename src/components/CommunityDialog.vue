@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/types'
 import { doc } from '../lib/store'
 import { communityKey, communityOrigin, importPost, listPosts, positive, type Feed } from '../lib/community'
-import { defaults, discover, pack, unpack, albumView, assignWork, shelfStore, workId, type Work, type Album } from '../lib/discover'
+import { defaults, discover, publicationRange, pack, unpack, albumView, assignWork, shelfStore, workId, type Work, type Album } from '../lib/discover'
 import { folio } from '../lib/folio'
 import CommunityPublish from './CommunityPublish.vue'
 import PublishBundle from './PublishBundle.vue'
@@ -34,6 +34,9 @@ const home = computed(() => tab.value === '发现')
 const series = [...new Set(folio.map(p => p.collection))].map(name => ({ name, works: folio.filter(p => p.collection === name) }))
 const album = ref('')
 const filters = ref(defaults())
+const range = computed(() => publicationRange(filters.value))
+const invalidDates = computed(() => !(range.value.start <= range.value.end))
+const localDates = ref(false)
 const search = ref('')
 const dense = ref(false)
 const busy = ref(false)
@@ -177,12 +180,14 @@ let sequence = 0
 async function load(more = false) {
   const request = ++sequence
   const target = more ? page.value + 1 : 1
-  if (!more) { feed.value = { items: [], more: false }; page.value = 0 }
-  loading.value = true
+  if (!more) { feed.value = { items: [], more: false }; page.value = 0; localDates.value = false }
   error.value = ''
+  if (invalidDates.value) { loading.value = false; return }
+  loading.value = true
   try {
-    const res = await listPosts(endpoint.value, filters.value.category, filters.value.query, target)
+    const res = await listPosts(endpoint.value, filters.value.category, filters.value.query, target, range.value)
     if (request !== sequence) return
+    localDates.value = !!res.localDates
     const known = new Set(feed.value.items.map(workId))
     feed.value = { items: [...feed.value.items, ...res.items.filter(p => !known.has(workId(p)))], more: res.more }
     page.value = target
@@ -193,6 +198,10 @@ function runSearch() {
   filters.value.query = search.value.trim()
   if (home.value) load()
   scroll.value?.scrollTo(0,0)
+}
+function clearDates() {
+  filters.value.dateFrom = filters.value.dateTo = ''
+  runSearch()
 }
 function reset() {
   filters.value = defaults()
@@ -365,9 +374,19 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
             <select v-model="filters.order" aria-label="排序"><option value="">默认排序</option><option value="visual">有图优先</option><option value="long">词条从多到少</option><option value="short">词条从少到多</option></select>
             <div class="find flexline"><input type="search" v-model="search" maxlength="64" placeholder="标题、昵称、提示词…" aria-label="搜索公共区" @input="!search && filters.query && runSearch()" /><button class="plain" aria-label="搜索" title="搜索"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button></div>
             <button class="plain" type="button" :aria-pressed="dense" title="切换卡片密度" aria-label="紧凑画廊" @click="dense=!dense"><svg viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg></button>
+            <div v-if="tab !== '主题合集'" class="dates flexline wrap">
+              <span>发布日期</span>
+              <input type="date" aria-label="发布起始日期" v-model="filters.dateFrom" @change="runSearch" />
+              <span>至</span>
+              <input type="date" aria-label="发布结束日期" v-model="filters.dateTo" @change="runSearch" />
+              <button v-if="filters.dateFrom || filters.dateTo" type="button" class="plain" @click="clearDates">清除日期</button>
+              <span v-if="invalidDates" role="alert">起始日期不能晚于结束日期。</span>
+              <span v-else class="muted">本地时间 · 含首尾两天，可只选一端</span>
+            </div>
           </form>
           <div class="status flexline wrap"><span role="status">{{ loading ? '正在更新…' : `${works.length} 组` }} {{ home ? ` · ${endpoint === official ? '官方公共区' : endpoint} · 已载入 ${feed.items.length} 篇投稿` : '' }}</span>
-            <span v-if="home && feed.more">筛选和排序仅作用于已载入内容</span>
+            <span v-if="home && localDates && feed.more">此站仅按已载入内容筛选日期，可继续加载更早投稿</span>
+            <span v-else-if="home && feed.more">形式、词条筛选和排序仅作用于已载入内容</span>
             <span class="spacer"/><button class="plain reset-filters" @click="reset">重置筛选</button><button v-if="home" class="plain" :disabled="loading" @click="runSearch">↻ 刷新</button>
             <button v-else v-guide="{ reason: works.length ? '' : tab === '我的收藏' && !shelf.length ? '请先到发现页点爱心收藏作品。' : '没有可导入的结果，请重置筛选或切换合集。', target: tab === '我的收藏' && !shelf.length ? 'nav button' : '.reset-filters' }" @click="works.length && batch(resultGroups)">导入当前结果 · {{ resultGroups.length }} 组</button>
           </div>
@@ -390,7 +409,7 @@ onUnmounted(() => { clearTimeout(timer); sequence++ })
               <button class="heart" :aria-label="saved.has(workId(p)) ? '取消收藏' : '收藏'" :aria-pressed="saved.has(workId(p))" @click="toggle(p)"><svg viewBox="0 0 24 24"><path d="M12 21 3.5 12C-2 4 8 0 12 6c4-6 14-2 8.5 6Z"/></svg></button>
             </article>
           </div>
-          <div v-if="!works.length && !(home && loading)" class="empty"><h2>{{ tab === '我的收藏' && !shelf.length ? '还没有收藏' : '当前条件下没有作品' }}</h2><p>{{ tab === '我的收藏' && !shelf.length ? '点画面右上角的爱心，留下喜欢的提示词。' : '试试其他分级或关键词。新帖可能需要一段时间才能被搜到。' }}</p><button @click="go('发现')">浏览全部分级投稿</button></div>
+          <div v-if="!works.length && !invalidDates && !(home && loading)" class="empty"><h2>{{ tab === '我的收藏' && !shelf.length ? '还没有收藏' : home && feed.more ? '已载入的投稿中暂无匹配作品' : '当前条件下没有作品' }}</h2><p>{{ tab === '我的收藏' && !shelf.length ? '点画面右上角的爱心，留下喜欢的提示词。' : home && feed.more ? '继续加载更多投稿，或调整筛选条件。' : '试试其他日期、分级或关键词。新帖可能需要一段时间才能被搜到。' }}</p><button v-if="!home || !feed.more" @click="go('发现')">浏览全部分级投稿</button></div>
           <div v-if="home && feed.more" class="more"><button :disabled="loading" @click="load(true)">{{ loading ? '载入中…' : '加载更多投稿 ↓' }}</button></div>
         </template>
       </div>

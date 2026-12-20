@@ -104,14 +104,18 @@ async function request(origin: string, path: string, options: RequestInit) {
   return data
 }
 
-export async function listPosts(origin: string, category: Category | 'ALL' = 'ALL', q = '', page = 1): Promise<Feed> {
+export async function listPosts(origin: string, category: Category | 'ALL' = 'ALL', q = '', page = 1, range?: { start: number; end: number }): Promise<Feed & { localDates?: boolean }> {
   const params = new URLSearchParams({ category, q: q.trim(), page: String(page), preview: 'webp', rich: '1' })
+  if (range && Number.isFinite(range.start)) params.set('from', new Date(range.start).toISOString().slice(0,19) + 'Z')
+  if (range && Number.isFinite(range.end)) params.set('to', new Date(range.end).toISOString().slice(0,19) + 'Z')
   params.set('bundleLimit', String(bundleLimit))
   params.set('partImages', '1')
   const data = await request(origin, '?' + params, {})
   if (!Array.isArray(data?.items) || data.items.length > pageSize || typeof data.more !== 'boolean') throw Error('社区响应异常')
   const items = data.items.map(entry) as Feed['items']
-  return { items: items.filter(item => category === 'ALL' || item.category === category), more: data.more }
+  const feed = { items: items.filter(item => category === 'ALL' || item.category === category), more: data.more }
+  // Older workers ignore the range; discover still checks dates on every loaded page.
+  return (params.has('from') || params.has('to')) && data.dateSearch !== true ? { ...feed, localDates: true } : feed
 }
 
 export async function sendPost(origin: string, post: Post): Promise<number> {

@@ -61,12 +61,19 @@ async function browse(url: URL, env: Env) {
   if (!Number.isInteger(page) || page < 1 || page > 100 || !/^[\p{L}\p{N}\p{M} _.,()'-]{0,64}$/u.test(keyword)) {
     return fail(400, '请检查页码或搜索词（最多 64 字，不支持特殊符号）')
   }
-  const query = new URLSearchParams({ page: String(page), per_page: String(pageSize), sort: 'created', direction: 'desc' })
+  const from = params.get('from'), to = params.get('to')
+  const validTime = (s: string | null) => s === null || (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(s) &&
+    Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s.replace('Z', '.000Z'))
+  if (!validTime(from) || !validTime(to) || (from && to && from > to)) return fail(400, '请检查发布日期范围')
+  const dates = from && to ? ` created:${from}..${to}` : from ? ` created:>=${from}` : to ? ` created:<=${to}` : ''
+  const search = !!(keyword || dates)
+  const query = new URLSearchParams({ page: String(page), per_page: String(pageSize), sort: 'created', [search ? 'order' : 'direction']: 'desc' })
   let path
-  if (keyword) {
+  if (search) {
     const slug = env.BOT.slice(0, -'[bot]'.length)
     const facet = category === 'ALL' ? '' : ` label:${category}`
-    query.set('q', `repo:${env.REPO} is:issue is:open author:app/${slug} label:prompt-studio${facet} in:title,body "${keyword}"`)
+    const text = keyword ? ` in:title,body "${keyword}"` : ''
+    query.set('q', `repo:${env.REPO} is:issue is:open author:app/${slug} label:prompt-studio${facet}${dates}${text}`)
     path = '/search/issues'
   } else {
     query.set('creator', env.BOT)
@@ -75,7 +82,7 @@ async function browse(url: URL, env: Env) {
     path = `/repos/${env.REPO}/issues`
   }
   const result = await github(env, `${path}?${query}`)
-  const rows = keyword ? result.items : result
+  const rows = search ? result.items : result
   if (!Array.isArray(rows)) throw Error('Invalid GitHub response')
   const items: Entry[] = []
   for (const row of rows) {
@@ -100,7 +107,8 @@ async function browse(url: URL, env: Env) {
     }
     items.push(post)
   }
-  return reply({ items, more: page < 100 && (keyword ? result.total_count > page * pageSize : rows.length === pageSize) })
+  const more = page < 100 && (search ? result.total_count > page * pageSize : rows.length === pageSize)
+  return reply(dates ? { items, more, dateSearch: true } : { items, more })
 }
 
 export default {

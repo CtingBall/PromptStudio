@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 184" fill="none" stroke="#aa916b" opacity=".43">
+  <defs>
+    <path id="roof" d="M0 0v-28h5l8-13 9 13h5V0M5-28h17M9-18v6m8-6v6M13-41v-8"/>
+    <path id="light" d="M0-5Q0 0 4 0Q0 0 0 5Q0 0-4 0Q0 0 0-5"/>
+  </defs>
+  <g opacity=".6"><circle cx="269" cy="112" r="91" stroke-dasharray="2 6"/><path d="M190 112a79 79 0 0 1 158 0M216 49l106 91M255 18l14 14 14-14M59 94Q132 14 343 62"/></g>
+  <use href="#light" x="134" y="51"/><use href="#light" x="328" y="61"/><use href="#light" x="269" y="20"/>
+  <path d="M0 161h103v-13h83v-16h39v-8h88v8h39v19h68M225 124v-13h88v13M229 111a40 40 0 0 1 80 0M244 111q0-40 25-40t25 40M269 111V49m-8 13h16M235 133v25m12-25v25m44-25v25m12-25v25M255 158v-12a14 14 0 0 1 28 0v12M0 172h420"/>
+  <use href="#roof" x="22" y="161"/><use href="#roof" x="55" y="161"/><use href="#roof" x="141" y="148"/><use href="#roof" x="365" y="151"/>
+  <path d="M78 172q12-33 32 0q20-33 40 0q20-33 40 0q20-33 40 0h190M0 178h420"/>
+</svg>

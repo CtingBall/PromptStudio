@@ -3,7 +3,8 @@ import { skillContext } from './skills'
 import { chat, extractJson } from './grok'
 import { buildGenSystem, parseGen, translateTags, type GenResult } from './translate'
 import { settings, remember, touch } from './store'
-import type { Category, PromptSet, Region, Char, Relation } from './types'
+import type { PromptSet, Region, Char, Relation } from './types'
+import { filingSuggestion } from './organize'
 import { LAYOUT_SPEC, LAYOUT_SCHEMA, GBC_SPEC, GBC_SCHEMA, layoutText, charsText } from './layout'
 
 // Layout context of a set, so edits/variants/reviews keep and improve the bbox layout.
@@ -67,30 +68,20 @@ export async function aiVariants(prompt: string, negative: string, n: number, hi
   return res.filter((r): r is PromiseFulfilledResult<GenResult> => r.status === 'fulfilled').map((r) => r.value)
 }
 
-export interface ClassifyResult { rating?: Category; folder: string; labels: string[]; name: string; reason: string }
-
-export async function aiClassify(prompt: string, folders: string[], labels: string[]): Promise<ClassifyResult> {
-  const system = `你是 AI 绘图提示词的整理助手。根据提示词内容给出分级、文件夹、标签和名称。
+export async function aiClassify(prompt: string, folders: string[], labels: string[]) {
+  const system = `你是 AI 绘图提示词的整理助手。只建议分级、文件夹和组标签，不改写提示词，不起名。
 分级标准：
 - SAFE（全年龄）：无暴露、无性暗示、无血腥，适合所有人。
 - SFW（16+）：泳装、内衣感服装、轻度性感姿势、轻度暴力或恐怖，但无裸露。
 - NSFW（18+）：裸露、性内容、强烈性暗示或重度血腥。
-只输出 JSON：{"rating":"SAFE|SFW|NSFW","folder":"一级/二级","labels":["3-6个中文短标签"],"name":"20字以内中文总体描述，概括这组画面","reason":"一句话理由"}
-name 要概括整组画面（如「雨夜霓虹街头的红伞少女」），不是标签堆砌，不超过 20 字。
+只输出 JSON：{"rating":"SAFE|SFW|NSFW","folder":"一级/二级","labels":["3-6个中文短标签"],"reason":"一句话理由"}
 优先复用已有文件夹和标签，没有合适的再新建。如实分级，不做道德评判。`
   const user = `已有文件夹：${folders.join('，') || '（无）'}
 已有标签：${labels.join('，') || '（无）'}
 提示词：
 ${prompt}`
   const r = extractJson<any>(await chat({ task: 'classify', temperature: 0.2, system, user }))
-  const rating = (['SAFE', 'SFW', 'NSFW'].includes(r?.rating) ? (r.rating as Category) : undefined)
-  return {
-    rating,
-    folder: String(r?.folder || '').trim(),
-    labels: (Array.isArray(r?.labels) ? r.labels : []).map((x: unknown) => String(x).trim()).filter(Boolean),
-    name: String(r?.name || '').trim().slice(0, 20),
-    reason: String(r?.reason || ''),
-  }
+  return filingSuggestion(r)
 }
 
 export interface ReviewResult { score: number; summary: string; missing: string[]; extra: string[]; suggestions: string[]; fix: GenResult }
@@ -148,8 +139,11 @@ sections 和 negative 给出优化后的完整提示词。`
 export async function translateSetMissing(set: PromptSet): Promise<void> {
   const pending = set.tags.filter((t) => t.en && !t.zh)
   if (!pending.length) return
-  const map = await translateTags(settings().model, pending.map((t) => t.en))
+  const originals = new Map(pending.map(t => [t, t.en]))
+  const map = await translateTags(settings().model, [...originals.values()])
+  const live = new Set(set.tags)
   for (const t of pending) {
+    if (!live.has(t) || t.zh || t.en !== originals.get(t)) continue
     const zh = map[t.en] || map[t.en.toLowerCase()]
     if (zh) { t.zh = zh; remember(t.en, zh) }
   }

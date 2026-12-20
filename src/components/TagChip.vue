@@ -2,6 +2,7 @@
 // One tag: English + Chinese line. Double-click a line to edit it in a box that
 // grows with the text (width up to 32em, then wraps and grows in height).
 import { ref, nextTick } from 'vue'
+import { editedField } from '../lib/tags'
 import type { Tag } from '../lib/types'
 import { lookup, remember } from '../lib/store'
 
@@ -23,9 +24,10 @@ function fit() {
   el.style.height = el.scrollHeight + 2 + 'px'
 }
 
-let snap = { en: '', zh: '' }
+const draft = ref('')
+let original = ''
 async function startEdit(which: 'en' | 'zh') {
-  snap = { en: props.tag.en, zh: props.tag.zh }
+  draft.value = original = props.tag[which]
   editing.value = which
   await nextTick()
   // stop the draggable wrapper from hijacking text selection while editing
@@ -46,21 +48,20 @@ function commit() {
   const which = editing.value
   endEdit()
   const t = props.tag
-  t.en = t.en.replace(/\s*\n\s*/g, ' ').trim()
-  t.zh = t.zh.replace(/\s*\n\s*/g, ' ').trim()
-  if (!t.en) { emit('remove'); return }
-  if (which === 'en' && t.en.toLowerCase() !== snap.en.toLowerCase()) {
+  const next = editedField(t[which], original, draft.value)
+  if (next === undefined) return
+  if (which === 'en' && !next) { emit('remove'); return }
+  t[which] = next
+  if (which === 'en' && t.en.toLowerCase() !== original.toLowerCase()) {
     // the old Chinese gloss belongs to the old word
     t.zh = lookup(t.en.toLowerCase())
   }
-  if (which === 'zh' && t.zh && t.zh !== snap.zh) remember(t.en, t.zh)
-  if (t.en !== snap.en || t.zh !== snap.zh) emit('change')
+  if (which === 'zh' && t.zh) remember(t.en, t.zh)
+  emit('change')
 }
 function cancel() {
   if (editing.value === 'none') return
   endEdit() // blur fires afterwards but editing is already 'none'
-  props.tag.en = snap.en
-  props.tag.zh = snap.zh
 }
 
 function bump(delta: number) {
@@ -73,10 +74,10 @@ function bump(delta: number) {
   <div class="tag-chip" :class="{ editing: editing !== 'none' }" :title="tag.en + (tag.zh ? '  →  ' + tag.zh : '') + '\n双击修改，拖动排序'">
     <span v-if="tag.weight !== 1" class="w">{{ tag.weight }}</span>
     <template v-for="k in (['en', 'zh'] as const)" :key="k">
-      <textarea v-if="editing === k" :ref="setBox" v-model="tag[k]" class="chip-edit" rows="1"
+      <textarea v-if="editing === k" :ref="setBox" v-model="draft" class="chip-edit" rows="1"
         :title="k === 'en' ? '回车确认，Esc 取消。清空英文会删除标签。' : '回车确认，Esc 取消。新译文会记入词典。'"
         :placeholder="k === 'zh' ? '中文' : 'english tag'" draggable="false"
-        @input="fit" @blur="commit" @keydown.enter.exact.prevent="commit" @keydown.esc.prevent="cancel"
+        @input="fit" @blur="commit" @keydown.enter.exact="!$event.isComposing && ($event.preventDefault(), commit())" @keydown.esc.prevent="cancel"
         @dragstart.stop.prevent @pointerdown.stop />
       <span v-else :class="k" @dblclick="startEdit(k)">{{ tag[k] || (k === 'en' ? '…' : '（未译）') }}</span>
     </template>

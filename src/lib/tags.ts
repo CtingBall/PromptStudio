@@ -61,6 +61,12 @@ export function tagsFromPrompt(text: string, lookup: (en: string) => string): Ta
   return out
 }
 
+// Blur is not an edit. Preserve multiline captions and ignore stale input.
+export function editedField(current: string, original: string, draft: string) {
+  if (current !== original || draft === original) return undefined
+  return draft.trim() === current ? undefined : draft.trim()
+}
+
 export function serializeTag(t: Tag): string {
   if (t.weight === 1 || !t.weight) return t.en
   return `(${t.en}:${round2(t.weight)})`
