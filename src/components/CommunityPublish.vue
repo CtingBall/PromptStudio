@@ -2,16 +2,21 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { doc } from '../lib/store'
 import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/types'
-import { anonymousName, makePreview, positive, publicPost, sendPost, type Post } from '../lib/community'
+import { anonymousName, encodeImage, positive, publicPost, sendPost, getMediaPolicy, type Post } from '../lib/community'
+import { publishingPaused, readMediaPolicy, uploadsPaused } from '../lib/mediaPolicy'
 import { communityOrigin, pinnedName } from '../lib/community'
 import PinAuthor from './PinAuthor.vue'
 import GroupSearch from './GroupSearch.vue'
 import { useGroupList, thumbnail } from '../lib/useGroupList'
 import { fmtDate } from '../lib/date'
-import { draftFields, maxBytes, maxWithPreview, previewPrefix } from '../../community/protocol'
+import { draftFields, maxBytes, maxWithPreview, mediaPost, previewPrefix } from '../../community/protocol'
 import { getImage } from '../lib/imagedb'
 
 const props = defineProps<{ current?: PromptSet; endpoint: string }>()
+const policy = ref(readMediaPolicy())
+const ready = getMediaPolicy(props.endpoint).then(value => policy.value = value)
+const media = computed(() => policy.value.media)
+const maxImages = computed(() => policy.value.maxImages)
 const emit = defineEmits<{ busy: [value: boolean]; published: [number: number, category: Category]; dirty: [value: boolean] }>()
 const picker = ref<HTMLInputElement>()
 const initialName = pinnedName(props.endpoint) || anonymousName()
@@ -59,13 +64,15 @@ const text = computed(() => {
 const preview = computed(() => {
   if (!text.value.post) return text.value
   const [preview, ...extras] = images.value.map(image => image.url)
-  try { return { post: publicPost({ ...text.value.post, preview, extras: extras.length ? extras : undefined }) } }
+  const input = { ...text.value.post, preview, extras: extras.length ? extras : undefined }
+  try { return { post: media.value ? mediaPost(input, media.value) : publicPost(input) } }
   catch (e) { return { error: (e as Error).message } }
 })
 const reviewGuide = computed(() => {
   try { communityOrigin(props.endpoint) } catch {
     return { reason: '请先在连接设置中保存可信的社区地址。', target: '[aria-label="连接设置"]' }
   }
+  if (!policy.value.enabled) return { reason: publishingPaused, target: '.publisher .library' }
   const reason = preview.value.post ? '' : preview.value.error
   if (reason.includes('昵称')) return { reason, target: '.publisher [aria-label="匿名昵称"]' }
   if (reason.includes('标题')) return { reason: '请填写公开标题（1–80 字符）。', target: '.publisher [aria-label="公开标题"]' }
@@ -78,7 +85,7 @@ const reviewGuide = computed(() => {
 const publishGuide = computed(() => reviewGuide.value.reason ? reviewGuide.value : {
   reason: confirmed.value ? '' : '请核对公开预览、分级与分享权限，同意后手动勾选发布声明。', target: '.publisher .consent input',
 })
-const fullMedia = { reason: '最多附 4 张返图，请先在预览中移除一张。', target: '.publisher .art .danger' }
+const fullMedia = computed(() => ({ reason: `最多附 ${maxImages.value} 张返图，请先在预览中移除一张。`, target: '.publisher .art .danger' }))
 
 const mediaEdited = ref(false)
 const edited = computed(() => !!selected.value && (confirmed.value || mediaEdited.value || !!filled.value.length ||
@@ -102,7 +109,7 @@ watch(selected, group => {
   params.value = {}
   error.value = ''
   confirmed.value = false
-  const defaults = group?.shots?.slice(0, 4).map(s => s.id)
+  const defaults = group?.shots?.slice(0, maxImages.value).map(s => s.id)
   if (defaults?.length) choose(defaults, true)
 }, { immediate: true, flush: 'sync' })
 watch([preview, images, () => props.endpoint], () => {
@@ -169,11 +176,17 @@ async function choose(added: Source[], automatic = false) {
   confirmed.value = false
   error.value = ''
   const sources = [...images.value.map(i => i.source), ...added]
-  if (sources.length > 4) { mediaWarning.value = `最多附 4 张返图，还可选择 ${4 - images.value.length} 张。`; return }
   action.value = 'image'
   try {
     const next = []
     const skipped: number[] = []
+    await ready
+    if (owner !== generation || !policy.value.uploads || !policy.value.enabled) return
+    if (automatic) sources.splice(maxImages.value)
+    if (sources.length > maxImages.value) {
+      mediaWarning.value = `最多附 ${maxImages.value} 张返图，还可选择 ${maxImages.value - images.value.length} 张。`
+      return
+    }
     let room = imageRoom(sources.length)
     for (const [i, source] of sources.entries()) {
       try {
@@ -181,7 +194,7 @@ async function choose(added: Source[], automatic = false) {
         if (owner !== generation) return
         if (!data) throw Error('原返图已不可用，请重新选择')
         const limit = Math.floor(room / (sources.length - i) / 4) * 3
-        const url = await makePreview(data, limit)
+        const url = await encodeImage(data, limit, media.value)
         room -= url.length - previewPrefix.length
         next.push({ source, url })
       } catch (e) {
@@ -203,7 +216,7 @@ async function publish() {
   action.value = 'post'
   error.value = ''
   try {
-    published.value = await sendPost(props.endpoint, post)
+    published.value = await sendPost(props.endpoint, post, media.value)
   } catch (e) { error.value = `${(e as Error).message}。结果不确定时请先刷新社区，避免重复发布。` }
   finally { confirmed.value = false; action.value = '' }
   if (published.value) emit('published', published.value, post.category)
@@ -234,7 +247,7 @@ async function publish() {
         <button class="sm" :disabled="page + 1 >= pages" @click="page++">下一页</button>
       </div>
       <p v-if="selected" class="chosen">已选：<strong>{{ selected.name || '未命名组' }}</strong> <small>{{ selected.folder }}</small></p>
-      <small v-else-if="visible.length">选择一个有提示词的组。默认附上前 4 张返图，没有返图时仅发布文字。</small>
+      <small v-else-if="visible.length">选择一个有提示词的组。{{ policy.uploads ? `默认附上前 ${maxImages} 张返图，没有返图时仅发布文字。` : uploadsPaused }}</small>
     </section>
     <div v-if="selected" class="layout">
       <section class="editor">
@@ -260,16 +273,17 @@ async function publish() {
             </button>
           </div>
         </div>
-        <div class="media">
+        <p v-if="!policy.uploads" role="status">{{ uploadsPaused }}</p>
+        <div v-else-if="policy.enabled" class="media">
           <div class="line">
-            <strong>返图 <small>选填 · {{ images.length }} / 4 · 首张为封面</small></strong>
+            <strong>返图 <small>选填 · {{ images.length }} / {{ maxImages }} · 首张为封面</small></strong>
             <button v-if="action === 'image'" class="ghost sm" @click="clearMedia">取消并仅发文字</button>
             <button v-else-if="images.length" class="ghost sm danger" :disabled="locked" @click="clearMedia">全部移除</button>
           </div>
-          <small v-if="selected.shots?.length">默认选取前 4 张，点击缩略图可取消或补选，在预览中调整顺序。</small>
+          <small v-if="selected.shots?.length">默认选取前 {{ maxImages }} 张，点击缩略图可取消或补选，在预览中调整顺序。</small>
           <div v-if="selected.shots?.length" class="strip" aria-label="当前组返图">
             <button v-for="(shot,i) in selected.shots" :key="shot.id" :disabled="locked" :aria-pressed="shotIndex(shot.id) >= 0"
-              v-guide="images.length === 4 && shotIndex(shot.id) < 0 ? fullMedia : { reason: '' }"
+              v-guide="images.length >= maxImages && shotIndex(shot.id) < 0 ? fullMedia : { reason: '' }"
               :aria-label="`选择当前组返图 ${i + 1}`" @click="toggle(shot.id)">
               <img v-if="thumbnail(shot.id)" :src="thumbnail(shot.id)" loading="lazy" alt="" />
               <small v-else>#{{ i + 1 }}</small>
@@ -277,11 +291,11 @@ async function publish() {
             </button>
           </div>
           <input ref="picker" type="file" multiple hidden accept="image/png,image/jpeg,image/webp" :disabled="locked" @change="fromFile" />
-          <button class="pick" :disabled="locked" v-guide="images.length === 4 ? fullMedia : { reason: '' }" @click="picker?.click()">
+          <button class="pick" :disabled="locked" v-guide="images.length >= maxImages ? fullMedia : { reason: '' }" @click="picker?.click()">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m3 16 5-5 5 5 3-3 5 5"/><circle cx="15.5" cy="8.5" r="1"/></svg>
             从本地选择图片（可多选）
           </button>
-          <small role="status">{{ action === 'image' ? '正在本地压缩返图…' : images.length ? '已移除原图元数据。多图会分摊容量，请检查压缩效果和画面隐私。' : '当前仅发布文字。可附 PNG、JPEG、WebP，单张最大 24 MB。' }}</small>
+          <small role="status">{{ policy.description }}{{ action === 'image' ? '正在本地压缩返图…' : images.length ? '已移除元数据。' : '当前仅发布文字。可附 PNG、JPEG、WebP，单张最大 24 MB。' }}</small>
         </div>
         <details class="settings">
           <summary>生成参数 · 选填{{ filled.length ? `（已填 ${filled.length} 项）` : '' }}</summary>
@@ -335,7 +349,7 @@ async function publish() {
           <div class="consent">
             <label>
               <input v-model="confirmed" type="checkbox" :disabled="locked" v-guide="reviewGuide" />
-              <span>我已核对分级、分享权限和敏感信息，同意通过 <bdi>{{ endpoint || '社区服务' }}</bdi> 公开发布到 GitHub Issues，<strong>无法自行撤回</strong>。</span>
+              <span>我已核对分级、分享权限和敏感信息，同意通过 <bdi>{{ endpoint || '社区服务' }}</bdi> 公开发布到 GitHub Issues{{ media && images.length ? '，返图公开存入 D1，容量达到 3 GB 后按时间整帖清理' : '' }}，<strong>无法自行撤回</strong>。</span>
             </label>
             <button class="primary" :disabled="locked" v-guide="publishGuide" @click="publish">
               {{ action === 'post' ? '发布中…' : '确认公开发布' }}

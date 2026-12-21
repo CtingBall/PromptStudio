@@ -33,6 +33,9 @@ export const maxWithPreview = 64000
 export const maxSide = 1280
 export const previewPrefix = 'data:image/webp;base64,'
 export const previewBytes = 48000
+export const mediaBytes = 192000
+export const mediaSide = 2048
+export const mediaPath = /^\/media\/[a-f0-9]{32}\/(?:[0-9]|[1-4][0-9]|50)\.webp$/
 export const legacySide = 640
 export const legacyBytes = 30000
 
@@ -47,13 +50,20 @@ export function needsHD(image: string) {
 // Only allow a simple, opaque lossy WebP with one displayed VP8 keyframe.
 // Reject extended containers (metadata, animation, alpha), extra chunks and padding data.
 export function validatePreview(value: unknown): string {
+  return validateFrame(value, previewBytes, maxSide)
+}
+type Limits = { maxBytes: number, maxSide: number }
+export function validateMedia(value: unknown, limits?: Limits): string {
+  return validateFrame(value, limits?.maxBytes ?? mediaBytes, limits?.maxSide ?? mediaSide)
+}
+function validateFrame(value: unknown, previewBytes: number, maxSide: number): string {
   const invalid = () => Error(`返图必须是经压缩的单张 WebP（最长边 ${maxSide} 像素，最多 ${previewBytes / 1000} KB）`)
-  if (typeof value !== 'string' || !value.startsWith(previewPrefix) || value.length > previewPrefix.length + previewBytes / 3 * 4) throw invalid()
+  if (typeof value !== 'string' || !value.startsWith(previewPrefix) || value.length > previewPrefix.length + Math.ceil(previewBytes / 3) * 4) throw invalid()
   const encoded = value.slice(previewPrefix.length)
   let raw: string
   try { raw = atob(encoded) } catch { throw invalid() }
-  if (raw.length < 32 || btoa(raw) !== encoded || !raw.startsWith('RIFF') || raw.slice(8, 16) !== 'WEBPVP8 ') throw invalid()
-  const view = new DataView(Uint8Array.from(raw, c => c.charCodeAt(0)).buffer)
+  if (raw.length < 32 || raw.length > previewBytes || btoa(raw) !== encoded || !raw.startsWith('RIFF') || raw.slice(8, 16) !== 'WEBPVP8 ') throw invalid()
+  const view = new DataView(Uint8Array.from(raw.slice(0,30), c => c.charCodeAt(0)).buffer)
   const size = view.getUint32(16, true)
   const firstPartition = (view.getUint32(20, true) & 0xffffff) >>> 5
   const w = view.getUint16(26, true), h = view.getUint16(28, true)
@@ -141,6 +151,22 @@ export function draftFields(input: unknown): Post {
 
 // Rebuild each level on both sides of the network. Never serialize a local set directly.
 export function publicPost(input: unknown): Post {
+  return project(input, validatePreview)
+}
+
+// Keep the same ordering for the upload, stored manifest and D1 slots.
+export function mapFrames(post: Post, convert: (src: string, i: number) => string): Post {
+  const result = { ...post }
+  let i = 0
+  if (post.preview) result.preview = convert(post.preview,i++)
+  if (post.extras) result.extras = post.extras.map(src => convert(src,i++))
+  if (post.partImages) result.partImages = post.partImages.map(src => src ? convert(src,i++) : null)
+  return result
+}
+export function mediaPost(input: unknown, limits?: Limits): Post {
+  return project(input, value => validateMedia(value,limits), true)
+}
+function project(input: unknown, frame: (value: unknown) => string, remote = false): Post {
   const v = record(input)
   const post = draftFields(v)
   if (v.bundle !== undefined || v.firstName !== undefined) {
@@ -151,7 +177,7 @@ export function publicPost(input: unknown): Post {
   if (v.partImages !== undefined) {
     if (!post.bundle || !Array.isArray(v.partImages) || v.partImages.length !== post.bundle.length + 1 || v.extras !== undefined)
       throw Error('合集返图须与提示词组一一对应')
-    const images = Array.from(v.partImages, value => value === null ? null : validatePreview(value))
+    const images = Array.from(v.partImages, value => value === null ? null : frame(value))
     if (images.some(Boolean)) post.partImages = images
   }
   const encoder = new TextEncoder()
@@ -160,12 +186,13 @@ export function publicPost(input: unknown): Post {
     if (encoder.encode(JSON.stringify(post)).length > maxBytes) throw Error('内容过长，请精简后再发布')
     if (v.preview === undefined) return post
   }
-  if (v.preview !== undefined) post.preview = validatePreview(v.preview)
+  if (v.preview !== undefined) post.preview = frame(v.preview)
   if (v.extras !== undefined) {
     if (!post.preview || !Array.isArray(v.extras) || !v.extras.length || v.extras.length > 3) throw Error('请先选择封面，返图合计最多 4 张')
-    post.extras = Array.from(v.extras, validatePreview)
+    post.extras = Array.from(v.extras, value => frame(value))
   }
-  if (encoder.encode(JSON.stringify(post)).length > maxWithPreview) throw Error('图文合计超过 64 KB，请精简内容或移除返图')
+  const manifest = remote ? mapFrames(post, (_,i) => `/media/${'0'.repeat(32)}/${i}.webp`) : post
+  if (encoder.encode(JSON.stringify(manifest)).length > maxWithPreview) throw Error(remote ? '文字和图片索引超过 64 KB，请精简内容' : '图文合计超过 64 KB，请精简内容或移除返图')
   return post
 }
 
@@ -173,5 +200,6 @@ export function entry(input: unknown): Entry {
   const v = record(input)
   if (typeof v.number !== 'number' || !Number.isSafeInteger(v.number) || v.number < 1 ||
       typeof v.created !== 'string' || !Number.isFinite(Date.parse(v.created))) throw Error('无效的帖子信息')
-  return { ...publicPost(v), number: v.number, created: v.created }
+  const post = project(v, value => typeof value === 'string' && mediaPath.test(value) ? value : validatePreview(value))
+  return { ...post, number: v.number, created: v.created }
 }

@@ -21,7 +21,8 @@ function switchForm() {
 const props = defineProps<{ current?: PromptSet; startPublish?: boolean }>()
 const emit = defineEmits<{ close: []; select: [id: string]; toast: [msg: string] }>()
 const storageKey = 'ps-community-origin'
-import { officialCommunity as official } from '../lib/community'
+import { mediaUrl, officialCommunity as official } from '../lib/community'
+const picture = (src?: string) => mediaUrl(endpoint.value,src)
 const endpoint = ref<string>(localStorage.getItem(storageKey) || import.meta.env.VITE_COMMUNITY_URL || official)
 const address = ref(endpoint.value)
 const dialog = ref<HTMLDialogElement>()
@@ -49,6 +50,9 @@ const invalidDates = computed(() => !(range.value.start <= range.value.end))
 const localDates = ref(false)
 const search = ref('')
 const dense = ref(false)
+function mosaic(p: Work) {
+  return p.bundle && !p.preview ? (p.partImages ?? []).filter((src): src is string => !!src).slice(0,4) : []
+}
 const busy = ref(false)
 const dirty = ref(false)
 const loading = ref(false)
@@ -138,7 +142,7 @@ async function toggle(p: Work) {
   const count = albums.value.filter(a => a.ids.includes(id)).length
   if (count && !confirm(`取消收藏也会从 ${count} 个合集中移除这组作品。继续吗？`)) return
   if (await commit(shelf.value.filter(v => workId(v) !== id), assignWork(albums.value,id,[]), '已取消收藏')) {
-    if (tab.value === '我的收藏' && selected.value && workId(selected.value) === id) close()
+    if (tab.value === '我的收藏' && selected.value && workId(selected.value) === id) exitReader()
   }
 }
 async function submitAlbum() {
@@ -163,7 +167,7 @@ async function submitAlbum() {
   if (await commit(items,groups,organize ? '已保存到我的收藏' : '合集已保存')) {
     editor.value?.close()
     if (!organize) folder.value=id
-    else if (position.value < 0) close()
+    else if (position.value < 0) exitReader()
   }
 }
 async function removeAlbum() {
@@ -268,9 +272,12 @@ const selected = ref<Work>()
 const spread = ref<HTMLElement>()
 const frame = ref(0)
 const part = ref(0)
+const inside = ref(false)
+const wall = ref<HTMLElement>()
+const directory = computed(() => !!selected.value?.bundle && !inside.value)
 const pictures = computed(() => {
   const p = selected.value
-  if (p?.partImages) return [p.partImages[part.value] || undefined]
+  if (p?.bundle) return [directory.value ? p.preview : group.value.preview]
   return p?.preview ? [p.preview,...p.extras ?? []] : [p?.art]
 })
 const groups = computed(() => selected.value ? members(selected.value) : [])
@@ -282,23 +289,40 @@ function slide(step:number) {
 const zoom = ref(false)
 const raw = ref(false)
 const position = computed(() => works.value.findIndex(p => selected.value && workId(p) === workId(selected.value)))
+const index = computed(() => inside.value ? part.value : position.value)
+const total = computed(() => inside.value ? groups.value.length : works.value.length)
 let returnTo: HTMLElement | null
 function open(p: Work) {
   if (!selected.value) returnTo = document.activeElement as HTMLElement
   selected.value = p
+  inside.value = false
   frame.value = part.value = 0
   nextTick(() => { spread.value?.scrollTo(0,0); back.value?.focus() })
 }
+function openPart(i: number) {
+  if (!groups.value[i]) return
+  part.value = i
+  inside.value = true
+  frame.value = 0
+  nextTick(() => { spread.value?.scrollTo(0,0); back.value?.focus() })
+}
 function move(step: number) {
+  if (inside.value) return openPart(part.value + step)
   const p = works.value[position.value + step]
   if (p) open(p)
 }
+function exitReader() {
+  inside.value = zoom.value = false
+  selected.value = undefined
+  nextTick(() => (returnTo?.isConnected ? returnTo : dialog.value)?.focus({ preventScroll: true }))
+}
 function close() {
   if (zoom.value) zoom.value = false
-  else if (selected.value) {
-    selected.value = undefined
-    nextTick(() => (returnTo?.isConnected ? returnTo : dialog.value)?.focus({ preventScroll: true }))
-  } else if (leave()) emit('close')
+  else if (inside.value) {
+    inside.value = false
+    nextTick(() => wall.value?.querySelectorAll<HTMLButtonElement>('.tile')[part.value]?.focus())
+  } else if (selected.value) exitReader()
+  else if (leave()) emit('close')
 }
 function key(e: KeyboardEvent) {
   if (!selected.value || editor.value?.open || e.altKey || e.ctrlKey || e.metaKey || e.target instanceof HTMLSelectElement) return
@@ -378,7 +402,7 @@ onUnmounted(() => { clearTimeout(timer); sequence++; pending?.abort() })
       <div ref="scroll" class="stage">
         <template v-if="tab === '发布当前组'">
           <div class="modes flexline"><button :aria-pressed="!publishingBundle" :disabled="busy" @click="publishingBundle && switchForm()">单组作品</button><button :aria-pressed="publishingBundle" :disabled="busy" @click="!publishingBundle && switchForm()">公开合集</button></div>
-          <component :is="publishingBundle ? PublishBundle : CommunityPublish" :current="current" :endpoint="endpoint" @busy="busy = $event" @dirty="dirty = $event" @published="published" />
+          <component :is="publishingBundle ? PublishBundle : CommunityPublish" :key="endpoint" :current="current" :endpoint="endpoint" @busy="busy = $event" @dirty="dirty = $event" @published="published" />
         </template>
         <form v-else-if="tab === '连接设置'" class="config" @submit.prevent="connect(address)">
           <small class="folio-label">COMMUNITY</small><h2>社区站点</h2><p>仅连接可信的社区服务。服务方可看到 IP 和搜索词，投稿会公开至 GitHub。切换地址后，本机收藏按站点独立显示。</p>
@@ -408,7 +432,7 @@ onUnmounted(() => { clearTimeout(timer); sequence++; pending?.abort() })
               <div class="albums">
                 <button :aria-pressed="!folder" @click="folder=''">♥　全部收藏</button>
                 <button v-for="a in personal" :key="a.id" :aria-pressed="folder===a.id" @click="folder=a.id">
-                  <img v-if="a.cover" :src="a.cover" alt=""/><span v-else>▤</span><b>{{ a.name }}</b><small>{{ a.items.length }} 组</small>
+                  <img v-if="a.cover" :src="picture(a.cover)" alt=""/><span v-else>▤</span><b>{{ a.name }}</b><small>{{ a.items.length }} 组</small>
                 </button>
                 <button :disabled="!shelfReady" @click="edit('新建合集')">＋ 新建合集</button>
               </div>
@@ -456,7 +480,8 @@ onUnmounted(() => { clearTimeout(timer); sequence++; pending?.abort() })
             <article v-for="p in works" :key="workId(p)">
               <button class="tile" :title="`查看 ${p.name} · 复制或导入提示词`" @click="open(p)">
                 <span class="cover">
-                  <img v-if="workCover(p)" :src="workCover(p)" :alt="p.name" loading="lazy" decoding="async"/>
+                  <span v-if="mosaic(p).length === 4" class="mosaic"><img v-for="(src,i) in mosaic(p)" :key="i" :src="picture(src)" alt="" loading="lazy"/></span>
+                  <img v-else-if="workCover(p)" :src="picture(workCover(p))" :alt="p.name" loading="lazy" decoding="async"/>
                   <span v-else class="typecover" :style="{ '--h': ((p.number || 1)*73+115)%360 }"><i aria-hidden="true">Aa</i><span>{{ excerpt(p) }}</span></span>
                   <small>{{ p.bundle ? `公开合集 · ${p.bundle.length+1} 组` : p.art ? p.collection + ' · 插画' : p.extras ? `返图 · ${p.extras.length+1} 张` : p.preview ? '返图' : '纯文字' }}{{ p.params ? ' · 参数' : '' }}</small>
                 </span>
@@ -479,29 +504,53 @@ onUnmounted(() => { clearTimeout(timer); sequence++; pending?.abort() })
       </div>
     </div>
     <div v-if="selected" class="reader" :inert="zoom">
-      <div class="mast flexline"><button ref="back" class="plain flexline" @click="close"><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回{{ tab }}</button><span class="spacer"/><button :disabled="position <= 0" aria-label="上一组" @click="move(-1)">←</button><span aria-live="polite">{{ position + 1 }} / {{ works.length }}</span><button :disabled="position+1 >= works.length" aria-label="下一组" @click="move(1)">→</button></div>
-      <div ref="spread" class="spread">
-        <div v-if="pictures[frame]" class="reel">
-          <button class="plate" aria-label="放大预览" @click="zoom=true"><img :src="pictures[frame]" :alt="group.name"/><small>{{ selected.art ? '合集插画 · 非模型实测' : selected.bundle && !selected.partImages ? '合集封面' : '作者返图 · 压缩预览' }}　⤢</small></button>
-          <div v-if="pictures.length>1" class="film flexline"><button aria-label="上一张" @click="slide(-1)">‹</button><button v-for="(src,i) in pictures" :key="i" :aria-pressed="frame===i" @click="frame=i"><img :src="src" :alt="`第 ${i+1} 张`"/></button><button aria-label="下一张" @click="slide(1)">›</button></div>
+      <div class="mast flexline"><button ref="back" class="plain flexline" @click="close"><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg>返回{{ inside ? '合集' : tab }}</button><span class="spacer"/><button :disabled="index <= 0" aria-label="上一组" @click="move(-1)">←</button><span aria-live="polite">{{ index + 1 }} / {{ total }}</span><button :disabled="index+1 >= total" aria-label="下一组" @click="move(1)">→</button></div>
+      <section v-if="selected.bundle" v-show="directory" :key="workId(selected)" ref="wall" class="bundle-wall">
+        <header class="flexline wrap">
+          <button v-if="selected.preview" class="jacket" aria-label="放大合集封面" @click="zoom=true"><img :src="picture(selected.preview)" alt="独立合集封面"/></button>
+          <div class="bundle-title"><small>公开合集 · {{ groups.length }} 组 · {{ RATING_LABEL[selected.category] }}</small><h2>{{ selected.name }}</h2><span class="muted">{{ selected.nickname }} · #{{ selected.number }} {{ selected.created ? ' · ' + new Date(selected.created).toLocaleDateString() : '' }}</span></div>
+          <div class="flexline wrap">
+            <button v-if="selected.number" class="plain" @click="moderation=selected.number">举报</button>
+            <button :disabled="!shelfReady" :aria-pressed="saved.has(workId(selected))" @click="toggle(selected)">{{ saved.has(workId(selected)) ? '♥ 已收藏' : '♡ 收藏合集' }}</button>
+            <button :disabled="!shelfReady" @click="edit('整理到合集')">整理到合集</button>
+            <button v-if="active" :disabled="!shelfReady" @click="cover(selected)">设为封面</button>
+            <button class="primary" @click="batch(groups)">整套导入</button>
+          </div>
+        </header>
+        <div class="tiles" :class="{ dense }">
+          <article v-for="(m,i) in groups" :key="i">
+            <button class="tile" :title="m.name" @click="openPart(i)">
+              <span class="cover">
+                <img v-if="m.preview" :src="picture(m.preview)" alt="" loading="lazy"/>
+                <span v-else class="typecover" :style="{ '--h': (i*73+115)%360 }"><i aria-hidden="true">Aa</i><span>{{ excerpt(m) }}</span></span>
+                <small>{{ i+1 }} / {{ groups.length }} · {{ m.preview ? '返图' : '纯文字' }}</small>
+              </span>
+              <span class="info"><b>{{ m.name }}</b><span>{{ m.tags.length }} 词</span></span>
+            </button>
+          </article>
         </div>
-        <div v-else class="paper" :key="part"><small class="folio-label">PROMPT　/　{{ group.tags.length }} 词</small><h2>{{ group.name }}</h2><p>{{ positive(group) }}</p></div>
-        <div class="notes"><div :key="workId(selected)" class="sheet">
+      </section>
+      <div v-if="!directory" ref="spread" class="spread">
+        <div v-if="pictures[frame]" class="reel">
+          <button class="plate" aria-label="放大预览" @click="zoom=true"><img :src="picture(pictures[frame])" :alt="group.name" @error="notify('返图暂时无法加载，提示词仍可查看')"/><small>{{ selected.art ? '合集插画 · 非模型实测' : '作者返图 · 压缩预览' }}　⤢</small></button>
+          <div v-if="pictures.length>1" class="film flexline"><button aria-label="上一张" @click="slide(-1)">‹</button><button v-for="(src,i) in pictures" :key="i" :aria-pressed="frame===i" @click="frame=i"><img :src="picture(src)" :alt="`第 ${i+1} 张`"/></button><button aria-label="下一张" @click="slide(1)">›</button></div>
+        </div>
+        <div v-else class="paper" :key="`text-${part}`"><small class="folio-label">PROMPT　/　{{ group.tags.length }} 词</small><h2>{{ group.name }}</h2><p>{{ positive(group) }}</p></div>
+        <div class="notes"><div :key="`${workId(selected)}-${part}`" class="sheet">
           <div class="byline flexline"><small>{{ selected.collection || '#' + selected.number }}　/　{{ RATING_LABEL[selected.category] }}</small><span class="spacer"/><button v-if="selected.number" class="plain" @click="moderation=selected.number">举报</button></div>
-          <h2>{{ selected.name }}</h2><span class="muted">{{ selected.nickname }} {{ selected.created ? ' · ' + new Date(selected.created).toLocaleDateString() : '' }}</span>
+          <p v-if="inside" class="muted">{{ selected.name }}</p>
+          <h2>{{ group.name }}</h2><span class="muted">{{ selected.nickname }} {{ selected.created ? ' · ' + new Date(selected.created).toLocaleDateString() : '' }}</span>
           <p v-if="selected.intro">{{ selected.intro }}</p>
-          <details v-if="selected.preview && selected.partImages"><summary>查看独立合集封面</summary><img :src="selected.preview" alt="独立合集封面" style="max-width:100%;max-height:44vh" /></details>
           <template v-if="specs.length"><strong>生成参数 · 作者填写</strong><dl class="specs"><div v-for="[k,v] in specs" :key="k"><dt>{{ k }}</dt><dd>{{ v }}</dd></div></dl></template>
-          <div v-if="selected.bundle" class="parts flexline wrap"><select v-model="part" aria-label="合集目录"><option v-for="(m,i) in groups" :key="i" :value="i">{{ i+1 }} / {{ groups.length }}　{{ m.name }}</option></select><button @click="batch(groups)">整套导入</button></div>
           <div class="word-heading flexline wrap"><strong>正面词 · {{ group.tags.length }}</strong><span class="spacer"/><button class="plain" @click="raw=!raw">{{ raw ? '分段' : '原文' }}</button><button @click="copy(positive(group))">复制正面词</button></div>
           <p v-if="raw">{{ positive(group) }}</p>
           <div v-else class="tokens"><template v-for="(t,i) in group.tags" :key="i"><b v-if="t.section !== group.tags[i-1]?.section">{{ t.section || '未分段' }}</b><span>{{ t.en }} <em v-if="t.weight !== 1">×{{ t.weight }}</em></span></template></div>
           <template v-if="group.negative"><div class="flexline"><strong>负面词</strong><span class="spacer"/><button @click="copy(group.negative)">复制负面词</button></div><p>{{ group.negative }}</p></template>
         </div>
-        <div class="actions flexline wrap"><button :aria-pressed="saved.has(workId(selected))" @click="toggle(selected)">{{ saved.has(workId(selected)) ? '♥ 已收藏' : '♡ 收藏' }}</button><button :disabled="!shelfReady" @click="edit('整理到合集')">整理到合集</button><button v-if="active" :disabled="!shelfReady" @click="cover(selected)">设为封面</button><button class="primary" @click="take(group)">{{ selected.bundle ? '仅导入当前组' : '导入提示词' }}</button></div></div>
+        <div class="actions flexline wrap"><button :disabled="!shelfReady" :aria-pressed="saved.has(workId(selected))" @click="toggle(selected)">{{ saved.has(workId(selected)) ? '♥ 已收藏' : '♡ 收藏' }}{{ inside ? '合集' : '' }}</button><button v-if="!inside" :disabled="!shelfReady" @click="edit('整理到合集')">整理到合集</button><button v-if="active && !inside" :disabled="!shelfReady" @click="cover(selected)">设为封面</button><button class="primary" @click="take(group)">{{ selected.bundle ? '仅导入当前组' : '导入提示词' }}</button></div></div>
       </div>
     </div>
-    <div v-if="zoom && selected" class="zoomed"><button aria-label="关闭大图" @click="zoom=false"><img :src="pictures[frame]" :alt="selected.name"/></button><div class="flexline modes"><button v-if="pictures.length>1" @click="slide(-1)">上一张</button>{{ frame+1 }} / {{ pictures.length }}<button v-if="pictures.length>1" @click="slide(1)">下一张</button><button @click="zoom=false">关闭</button></div></div>
+    <div v-if="zoom && selected" class="zoomed"><button aria-label="关闭大图" @click="zoom=false"><img :src="picture(pictures[frame])" :alt="selected.name"/></button><div class="flexline modes"><button v-if="pictures.length>1" @click="slide(-1)">上一张</button>{{ frame+1 }} / {{ pictures.length }}<button v-if="pictures.length>1" @click="slide(1)">下一张</button><button @click="zoom=false">关闭</button></div></div>
     <ModerationPanel v-if="moderation!==undefined" :endpoint="endpoint" :number="moderation || undefined" @toast="notify" @close="moderation=undefined" @changed="load()"/>
     <div v-if="toast" role="status" class="notice">{{ toast }}</div>
     <dialog ref="editor" class="album-editor" aria-labelledby="album-label" @cancel.stop @keydown.stop>

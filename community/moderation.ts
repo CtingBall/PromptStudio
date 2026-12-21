@@ -48,7 +48,7 @@ export function readIssue(row: Issue, env: Source) {
   } catch { return } // Invalid or manually edited issue.
 }
 
-async function lookup(env: AppConfig, number: number) {
+export async function lookup(env: AppConfig, number: number) {
   const path = `/repos/${env.REPO}/issues/${number}`
   const row = await github(env, path).catch(e => { if (!(e instanceof GitHubNotFound)) throw e })
   if (!row) return

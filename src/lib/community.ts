@@ -1,5 +1,7 @@
 import { entry, isRichPost, maxSide, pageSize, previewBytes, previewPrefix, publicPost, validatePreview, type Feed, type Post } from '../../community/protocol.ts'
 import { uid, serializeTags } from './tags'
+import { mediaPath, mediaPost, validateMedia } from '../../community/protocol.ts'
+import { defaultLimits, publishingPaused, readMediaPolicy, uploadsPaused, type MediaMode } from './mediaPolicy.ts'
 import { bundleLimit, legacyBytes, legacySide, needsHD, publicNickname, publicGroup, rating } from '../../community/protocol.ts'
 import type { Category, PromptSet } from './types'
 
@@ -26,9 +28,10 @@ function frameOnly(buffer: ArrayBuffer) {
 }
 
 // Budget is for the binary frame, before base64 expansion and JSON overhead.
-export async function makePreview(dataUrl: string, budget = previewBytes, sideLimit = maxSide): Promise<string> {
+export async function makePreview(dataUrl: string, budget = previewBytes, sideLimit = maxSide, media: MediaMode = false): Promise<string> {
   if (!Number.isFinite(budget) || budget < 32) throw Error('返图空间不足，请精简内容或减少图片')
-  const limit = Math.min(previewBytes, Math.floor(budget))
+  const limits = media === true ? defaultLimits : media
+  const limit = Math.min(limits ? limits.maxBytes : previewBytes, Math.floor(budget))
   if (!/^data:image\/(?:jpeg|png|webp);base64,/i.test(dataUrl)) throw Error('请选择本地 JPEG、PNG 或 WebP 图片')
   const image = new Image()
   image.src = dataUrl
@@ -42,7 +45,7 @@ export async function makePreview(dataUrl: string, budget = previewBytes, sideLi
     return frameOnly(await blob.arrayBuffer())
   }
   const longest = Math.max(image.naturalWidth, image.naturalHeight)
-  let side = Math.min(longest, sideLimit, maxSide)
+  let side = Math.min(longest, sideLimit, limits ? limits.maxSide : maxSide)
   const minimum = Math.min(side, 128)
   // Estimate the next pixel area from the actual frame rather than dropping both
   // resolution and quality in fixed steps. Always resample from the original.
@@ -63,7 +66,10 @@ export async function makePreview(dataUrl: string, budget = previewBytes, sideLi
         if (candidate.length <= limit) { frame = candidate; low = q }
         else high = q
       }
-      return validatePreview(previewPrefix + btoa(String.fromCharCode(...frame)))
+      let raw = ''
+      for (let i=0;i<frame.length;i+=8192) raw += String.fromCharCode(...frame.subarray(i,i+8192))
+      const url = previewPrefix + btoa(raw)
+      return limits ? validateMedia(url, limits) : validatePreview(url)
     }
     if (side === minimum) break
     side = Math.max(minimum, Math.floor(side * Math.min(.94, .97 * Math.sqrt(limit / frame.length))))
@@ -103,7 +109,7 @@ export function importPost(value: Post): PromptSet {
   // A member of a validated bundle is not a standalone upload (48 KB limit).
   const { name, tags, negative } = publicGroup(value)
   const category = rating(value.category)
-  const firstName = value.firstName ? publicPost(value).firstName : undefined
+  const firstName = value.firstName ? publicPost({ ...value, preview:undefined, extras:undefined, partImages:undefined }).firstName : undefined
   const now = Date.now()
   return { id: uid('s'), name: firstName ?? name, category, negative, createdAt: now, updatedAt: now,
     tags: tags.map(tag => ({ ...tag, id: uid(), zh: '' })) }
@@ -129,6 +135,14 @@ import { browseQuery } from '../../community/browse.ts'
 import { readIssue } from '../../community/moderation.ts'
 
 export const officialCommunity = 'https://ctingball-promptstudio.pages.dev'
+// Never submit an unwrapped post or moderation action through a legacy route.
+// A Worker rolled back between probing and posting must reject the body.
+export function storageRequest(origin:string,path:string,body?:object) {
+  if (origin!==officialCommunity || !/^\/storage(?:\/image)?(?:\?|$)/.test(path)) return {path,body}
+  const url=new URL(path,origin)
+  url.searchParams.set('op',url.pathname==='/storage/image'?'image':'storage')
+  return {path:'/moderation'+url.search,body:body ? {storage:body} : undefined}
+}
 const source = { REPO: 'CtingBall/PromptStudio-Community', BOT: 'promptstudio-community-ct[bot]' }
 const unsupportedRich = '社区服务尚不支持多图、生成参数或合集，请升级服务后再发布'
 
@@ -144,6 +158,26 @@ async function request(origin: string, path: string, options: RequestInit) {
 }
 
 type Page = Feed & { localDates?: boolean; via?: string }
+export async function getMediaPolicy(origin: string) {
+  try {
+    const compat=communityOrigin(origin)===officialCommunity
+    const data=await request(origin, compat?'?op=media':'/media', { method:'GET', cache:'no-store', signal:AbortSignal.timeout(5000) })
+    return readMediaPolicy(compat && data?.transport!==1 ? undefined : data)
+  }
+  catch { return readMediaPolicy() }
+}
+export async function supportsMedia(origin: string) {
+  return !!(await getMediaPolicy(origin)).media
+}
+export function mediaUrl(origin: string, src?: string) {
+  if (!src || !mediaPath.test(src)) return src
+  const base=communityOrigin(origin)
+  return base + (base===officialCommunity ? '/posts?op=image&src='+encodeURIComponent(src) : src)
+}
+export function encodeImage(data: string, budget: number, media: MediaMode) {
+  const limits = media === true ? defaultLimits : media
+  return limits ? makePreview(data, limits.maxBytes, limits.maxSide, limits) : makePreview(data,budget)
+}
 let recent: { key: string; time: number; feed: Page } | undefined
 let preferDirect = false
 
@@ -171,6 +205,7 @@ export async function listPosts(origin: string, category: Category | 'ALL' = 'AL
   params.set('bundleLimit', String(bundleLimit))
   params.set('partImages', '1')
   params.set('hd', '1')
+  params.set('media', '1')
   const gateway = async (signal: AbortSignal): Promise<Page> => {
     const data = await request(origin, '?' + params, { signal })
     if (!Array.isArray(data?.items) || data.items.length > pageSize || typeof data.more !== 'boolean') throw Error('社区响应异常')
@@ -203,7 +238,22 @@ export async function listPosts(origin: string, category: Category | 'ALL' = 'AL
   } finally { clearTimeout(timer); controller.abort() }
 }
 
-export async function sendPost(origin: string, post: Post): Promise<number> {
+export async function sendPost(origin: string, post: Post, media: MediaMode = false): Promise<number> {
+  if (media && (post.preview || post.partImages)) {
+    const policy = await getMediaPolicy(origin)
+    if (!policy.media) throw Error('无法确认图片存储服务，未发布。请检查连接后重试')
+    if (!policy.enabled) throw Error(publishingPaused)
+    if (!policy.uploads) throw Error(uploadsPaused)
+    if ((post.extras?.length ?? 0) + 1 > policy.maxImages || (post.bundle?.length ?? 0) + 1 > policy.bundleLimit)
+      throw Error('社区数量限制已更新，请重新打开发布页调整选择')
+    const clean = mediaPost(post, policy.media)
+    const compat=communityOrigin(origin)===officialCommunity
+    const data = await request(origin, compat?'?op=media':'/media', { method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify(compat?{mediaPost:clean}:clean), signal:AbortSignal.timeout(120000) })
+    if (!Number.isSafeInteger(data?.number) || data.number <= 0 || data.media !== 1) throw Error('未能确认发布结果，请先刷新列表')
+    if (communityOrigin(origin) === officialCommunity) recent = undefined
+    return data.number
+  }
   let payload = publicPost(post)
   // Older workers ignore extra fields. Probe without image data and use a distinct route even after the check.
   const rich = isRichPost(payload)

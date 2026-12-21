@@ -17,3 +17,51 @@ simple = { limit = 20, period = 60 }
 name = "WRITE_LIMIT"
 namespace_id = "1002"
 simple = { limit = 2, period = 60 }
+
+[[ratelimits]]
+name = "MEDIA_LIMIT"
+namespace_id = "1003"
+simple = { limit = 240, period = 60 }
+
+[[d1_databases]]
+binding = "DB"
+database_name = "prompt-studio-index"
+database_id = "2c507c7b-9aba-4ade-b1e0-17494e386902"
+[[d1_databases]]
+binding = "IMG0"
+database_name = "prompt-studio-images-0"
+database_id = "592ed782-bafc-4d06-9a62-ec89f5bb44da"
+[[d1_databases]]
+binding = "IMG1"
+database_name = "prompt-studio-images-1"
+database_id = "7b2716a8-920e-49a9-a762-14e7610e2968"
+[[d1_databases]]
+binding = "IMG2"
+database_name = "prompt-studio-images-2"
+database_id = "decdf925-7573-4fcb-a1a2-47d769ca5bf1"
+[[d1_databases]]
+binding = "IMG3"
+database_name = "prompt-studio-images-3"
+database_id = "c0fc7a33-9fe6-449b-9e6e-41a764f30148"
+[[d1_databases]]
+binding = "IMG4"
+database_name = "prompt-studio-images-4"
+database_id = "6280ce2e-92b7-4c6a-aa3a-982dcc73ae98"
+[[d1_databases]]
+binding = "IMG5"
+database_name = "prompt-studio-images-5"
+database_id = "f001cbb1-5a7f-414e-9489-aba47e4a77a6"
+[[d1_databases]]
+binding = "IMG6"
+database_name = "prompt-studio-images-6"
+database_id = "19e054ad-8451-4223-8164-e179f991c2f1"
+[[d1_databases]]
+binding = "IMG7"
+database_name = "prompt-studio-images-7"
+database_id = "c89e2937-c940-4d72-b0b6-19e6dbe66809"
+[[d1_databases]]
+binding = "IMG8"
+database_name = "prompt-studio-images-8"
+database_id = "fe826ce4-1709-4248-a8b3-63b1dd3e2f4b"
+[triggers]
+crons = ["*/10 * * * *"]

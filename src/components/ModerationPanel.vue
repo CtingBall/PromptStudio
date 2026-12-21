@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import AdminDetail from './AdminDetail.vue'
+import StoragePanel from './StoragePanel.vue'
 import { CATEGORIES } from '../lib/types'
-import { communityOrigin } from '../lib/community'
+import { communityOrigin, storageRequest } from '../lib/community'
 import { entry, pageSize, type Entry } from '../../community/protocol.ts'
 
 const props = defineProps<{ endpoint: string; number?: number }>()
@@ -25,6 +26,7 @@ const lookup = ref(''), exact = ref<number>(), chosen = ref<number>()
 const query = ref(''), category = ref(''), cause = ref('')
 const history = ref<{ number:number; action:Action; time:string }[]>([])
 const logOpen = ref(false)
+const storageOpen = ref(false), saving = ref(false)
 const appearance = ref(false), storageWarning = ref(false)
 const prefKey = 'ps-moderation-view-v1'
 const defaults = { compact:false, width:31, size:100 }
@@ -54,7 +56,7 @@ function move(delta:number) {
   chosen.value = next.number
 }
 function navigate(e:KeyboardEvent) {
-  if (!items.value || logOpen.value || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey ||
+  if (!items.value || storageOpen.value || logOpen.value || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey ||
       (e.target as HTMLElement).closest('input,textarea,select,[contenteditable]')) return
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault()
@@ -62,9 +64,21 @@ function navigate(e:KeyboardEvent) {
   }
 }
 function cancel() {
-  if (pending.value) pending.value = undefined
+  if (storageOpen.value) returnToReview()
+  else if (pending.value) pending.value = undefined
   else if (appearance.value) appearance.value = false
   else close()
+}
+function openStorage() {
+  appearance.value = false
+  pending.value = undefined
+  error.value = notice.value = ''
+  storageOpen.value = true
+}
+function returnToReview() {
+  if (saving.value) return
+  storageOpen.value = false
+  run(() => load(queue.value, page.value))
 }
 watch(() => current.value?.number, () => {
   dialog.value?.querySelector('.post[aria-pressed=true]')?.scrollIntoView({ block:'nearest' })
@@ -85,6 +99,8 @@ function clearSession() {
   items.value = pending.value = undefined
   history.value = []
   logOpen.value = false
+  storageOpen.value = false
+  saving.value = false
   appearance.value = false
   lookup.value = ''
   resetFilters()
@@ -107,17 +123,28 @@ const errors: Record<number, string> = {
   404: '投稿不存在，或站点尚未支持此功能。', 409: '投稿状态已变化，请刷新后再试。',
   429: '操作过于频繁，请稍后再试。', 502: 'GitHub 暂不可用，请稍后刷新。', 503: '站点尚未配置此功能。',
 }
-async function request(path: string, body?: object) {
+async function send(path: string, body?: object, signal?: AbortSignal) {
   const headers = new Headers()
   if (target === undefined) headers.set('Authorization', 'Bearer ' + token)
   if (body) headers.set('Content-Type', 'application/json')
-  const response = await fetch(origin + path, {
-    method: body ? 'POST' : 'GET', body: JSON.stringify(body), headers,
+  const route=storageRequest(origin,path,body)
+  const response = await fetch(origin + route.path, {
+    method: body ? 'POST' : 'GET', body: JSON.stringify(route.body), headers,
     credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
-    signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(18000)]),
+    signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(body && path === '/storage' ? 90000 : 18000), ...(signal ? [signal] : [])]),
   })
-  if (response.status === 401) clearSession()
+  if (response.status === 401) { clearSession(); error.value = errors[401] }
   if (!response.ok) throw response.status
+  return response
+}
+async function image(id:string, slot:number, signal:AbortSignal) {
+  const response = await send(`/storage/image?id=${encodeURIComponent(id)}&slot=${slot}`, undefined, signal)
+  const blob = await response.blob()
+  if (blob.type !== 'image/webp') throw Error()
+  return blob
+}
+async function request(path: string, body?: object, signal?:AbortSignal) {
+  const response = await send(path, body, signal)
   const data = await response.json()
   if (body && data?.ok !== true) throw Error()
   return data
@@ -212,7 +239,8 @@ function decide() {
     <header class="row">
       <strong id="moderation-title">{{ target === undefined ? '公共区 · 管理面板' : `举报投稿 #${target}` }}</strong>
       <span class="spacer" />
-      <button v-if="items" class="sm" :aria-expanded="appearance" @click="appearance=!appearance">界面偏好</button>
+      <button v-if="items" class="sm primary" :disabled="busy || saving" @click="storageOpen ? returnToReview() : openStorage()">{{ storageOpen ? '← 返回审核' : '图片管理' }}</button>
+      <button v-if="items && !storageOpen" class="sm" :aria-expanded="appearance" @click="appearance=!appearance">界面偏好</button>
       <button v-if="items" class="sm ghost" @click="close">退出管理</button>
       <button class="ghost" aria-label="关闭" @click="close">✕</button>
     </header>
@@ -236,6 +264,7 @@ function decide() {
         <button class="primary" :disabled="busy" v-guide="{ reason: siteIssue || (trusted ? '' : '请先核对站点，仅在信任时勾选同意。'), target: origin ? 'input[type=checkbox]' : '.site' }" @click="login">进入审核</button>
       </div>
     </div>
+    <StoragePanel v-else-if="storageOpen" :request="request" :image="image" @saving="saving=$event" @changed="emit('changed')" />
     <template v-else>
       <div v-if="appearance" class="prefs row wrap">
         <label><input type="checkbox" v-model="view.compact"> 紧凑列表</label>
@@ -256,7 +285,7 @@ function decide() {
     </template>
     <div v-if="busy || notice" role="status">{{ notice }} {{ busy ? '处理中…' : '' }}</div>
     <div v-if="error" role="alert">{{ error }}</div>
-    <section v-if="items && logOpen" class="feed">
+    <section v-if="items && !storageOpen && logOpen" class="feed">
       <p class="guide-note">仅记录本窗口内服务端已确认的操作，退出即清除。点击编号可核对当前状态。</p>
       <p v-if="!history.length">还没有处理过投稿。</p>
       <article v-for="(record,i) in history" :key="i" class="row wrap">
@@ -264,7 +293,7 @@ function decide() {
         <button :disabled="busy" @click="run(() => load(queue,page,record.number))">#{{ record.number }} →</button>
       </article>
     </section>
-    <template v-else-if="items">
+    <template v-else-if="items && !storageOpen">
       <div class="row wrap filters">
         <button v-if="exact" :disabled="busy" @click="run(() => load(queue,page))">← 返回{{ queues[queue] }}</button>
         <template v-else>
@@ -299,7 +328,7 @@ function decide() {
             <small>#{{ current.number }} · {{ current.nickname }} · {{ current.category }}</small>
             <h3>{{ current.name }}</h3>
             <p v-if="current.reasons.length" class="guide-note">举报原因：{{ current.reasons.map(r=>reasons[r]).join('、') }}</p>
-            <AdminDetail :item="current" />
+            <AdminDetail :item="current" :image="image" />
           </div>
           <footer>
             <div v-if="pending && pending.number === current.number">

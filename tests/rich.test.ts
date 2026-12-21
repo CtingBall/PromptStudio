@@ -5,6 +5,10 @@ import { importPost, legacyPreviews, listPosts, makePreview, sendPost } from '..
 import { defaults, discover, members, workCover, parameters } from '../src/lib/discover.ts'
 import { prepareParts } from '../src/lib/partImages.ts'
 import { imageCache } from '../src/lib/imagedb.ts'
+import { mediaPost, entry, validateMedia } from '../community/protocol.ts'
+import { storeMedia, readMedia, attach, defaults as limits } from '../community/media.ts'
+import { fixture } from './storageFixture.ts'
+import { encodeImage, mediaUrl } from '../src/lib/community.ts'
 
 const origin = 'https://worker.example'
 const preview = previewPrefix + 'UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoCAAIAAUAmJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAA='
@@ -119,6 +123,10 @@ test('HD uses available space, keeps quality at smaller budgets and adapts to le
     document: { createElement: () => canvas },
   })
   try {
+    const large = await encodeImage(preview, 1000, true)
+    assert.equal(canvas.width, 2048)
+    assert.equal(validateMedia(large),large)
+    assert.throws(() => publicPost({ ...post, preview:large }))
     const hd = await makePreview(preview, 47000)
     assert.equal(canvas.width, 1280)
     assert.ok(hd.length > 56000 && hd.length < 63000)
@@ -171,4 +179,54 @@ test('list requests both capabilities and accepts mixed legacy and rich entries'
   assert.deepEqual(items.map(isRichPost), [false, true])
   assert.deepEqual(items[1].extras, [preview])
   assert.deepEqual(items[1].params, params)
+})
+
+test('50 images plus cover: independent objects, bounded Issue, private until attached, exact reads', async () => {
+  const bytes = Buffer.alloc(192000)
+  Buffer.from(preview.slice(previewPrefix.length),'base64').copy(bytes)
+  bytes.writeUInt32LE(bytes.length-8,4)
+  bytes.writeUInt32LE(bytes.length-20,16)
+  const large = previewPrefix + bytes.toString('base64')
+  const input = { ...post, preview, firstName:'组', bundle:Array(49).fill(group), partImages:Array(50).fill(large) }
+  const clean = mediaPost(input)
+  const bucket=fixture()
+  const {manifest,id}=await storeMedia(bucket,clean,limits)
+  assert.equal(bucket.files.size,51)
+  assert.equal(await readMedia(bucket,manifest.preview!),undefined)
+  await attach(bucket.DB,id,1)
+  assert.ok(Buffer.byteLength(JSON.stringify(manifest)) < maxWithPreview)
+  const item = entry({...manifest,number:1,created:'2026-12-21'})
+  const last = members(item)[49].preview!
+  assert.equal(mediaUrl(origin,last),origin+last)
+  assert.equal(mediaUrl(origin,preview),preview)
+  assert.equal((await readMedia(bucket,item.preview!))?.headers.get('content-type'),'image/webp')
+  assert.deepEqual(Buffer.from(await (await readMedia(bucket,last))!.arrayBuffer()),bytes)
+  assert.throws(()=>mediaPost(manifest))
+  assert.throws(()=>entry({...item,preview:'https://example.org/image.webp'}))
+  assert.throws(()=>entry({...item,preview:last+'?redirect=1'}))
+  bytes.writeUInt16LE(2049,26)
+  assert.throws(()=>validateMedia(previewPrefix+bytes.toString('base64')))
+  assert.throws(()=>validateMedia(large+'AAAA'))
+  const {manifest:sparse,id:next}=await storeMedia(bucket,mediaPost({...input,partImages:[null,preview,...Array(48).fill(null)]}),limits)
+  await attach(bucket.DB,next,2)
+  assert.equal(sparse.partImages![0],null)
+  assert.ok(sparse.partImages![1]?.endsWith('/1.webp'))
+  assert.equal(await readMedia(bucket,sparse.preview!.replace('/0.webp','/2.webp')),undefined)
+  bucket.sqlite.close()
+})
+
+test('independent storage never sends images on a failed capability check or retries a failed write',async t=>{
+  let support=false,writes=0
+  t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
+    assert.equal(url,origin+'/posts/media')
+    if(init.method==='GET') { assert.equal(init.body,undefined); return Response.json({media:support?1:0}) }
+    writes++
+    assert.equal(init.body,JSON.stringify(mediaPost(rich)))
+    return Response.json({error:'存储失败'},{status:502})
+  })
+  await assert.rejects(sendPost(origin,rich,true),/未发布/)
+  assert.equal(writes,0)
+  support=true
+  await assert.rejects(sendPost(origin,rich,true),/存储失败/)
+  assert.equal(writes,1)
 })

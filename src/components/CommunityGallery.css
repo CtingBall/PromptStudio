@@ -132,13 +132,22 @@ article { position:relative; min-width:0; container-type:inline-size }
 .more button { padding:9px 26px; border-radius:24px }
 
 /* Reader */
+.mosaic { position:absolute; inset:0; display:grid; grid-template:repeat(2,minmax(0,1fr))/repeat(2,minmax(0,1fr)); gap:2px }
+.bundle-wall { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; padding:var(--pad); background:var(--wall) }
+.bundle-wall header { margin-bottom:var(--pad); gap:18px }
+.bundle-title { flex:1 1 240px; min-width:0; overflow-wrap:anywhere }
+.bundle-title small { color:var(--accent) }
+.bundle-title h2 { margin:6px 0 }
+.jacket { padding:0; cursor:zoom-in; overflow:hidden }
+.jacket img { display:block; width:96px; height:96px; object-fit:contain }
 .reader,.notes,.reel { display:flex; flex-direction:column; min-width:0; min-height:0 }
 .reader { position:absolute; inset:0; background:var(--panel); z-index:3 }
 .reader .mast { padding-block:11px }
 .spread { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(400px,1fr); min-height:0; flex:1; grid-template-rows:100% }
 .reel,.paper { background:radial-gradient(ellipse at 50% 40%,var(--panel2),var(--canvas)); border-right:1px solid var(--line) }
 .museum .plate { cursor:zoom-in; position:relative; background:none; padding:18px 18px 46px; border:none; flex:1; min-height:0 }
-.plate img,.zoomed img { display:block; width:100%; height:100%; object-fit:scale-down }
+.plate img,.zoomed img { display:block; width:100%; height:100%; object-fit:contain }
+.museum .plate { display:block; width:100%; overflow:hidden }
 .plate small { left:50%; transform:translateX(-50%); border-radius:20px; padding:5px 14px }
 .film,.modes { justify-content:center; padding:10px 0 16px; gap:6px }
 .film button { padding:3px; height:52px; min-width:26px }
@@ -158,8 +167,6 @@ article { position:relative; min-width:0; container-type:inline-size }
 .specs div { padding:10px; background:var(--wall); border-radius:9px }
 .specs dt { font-size:.85em; color:var(--muted) }
 .specs dd { margin:4px 0 0; font-variant-numeric:tabular-nums }
-.parts { margin:14px 0 22px }
-.parts select { flex:1; min-width:0; text-overflow:ellipsis }
 .word-heading { border-top:1px solid var(--line); padding-top:16px }
 .sheet button { min-height:32px; font-size:.9em }
 .tokens { display:flex; gap:6px; flex-wrap:wrap; margin:12px 0 28px }
@@ -182,7 +189,6 @@ article { position:relative; min-width:0; container-type:inline-size }
 .stage :deep(:is(.publisher,.bundle) .proof) { background:linear-gradient(145deg,var(--paper),var(--panel) 45%); border-top:2px solid var(--gold) }
 .stage :deep(:is(.publisher,.bundle) .guide-note),.config .guide-note,.album-editor .guide-note { border-left:2px solid var(--gold); background:var(--wall); color:var(--ink); padding:9px 12px; margin:0 0 12px }
 .stage :deep(:is(.publisher,.bundle) :is(.group,.option)[aria-pressed=true]) { border-color:var(--accent); background:var(--accent-soft) }
-.stage :deep(.publisher .frame img) { object-fit:scale-down }
 .stage :deep(:is(.publisher,.bundle) .primary:not([data-guide])) { background:var(--grad); border-radius:10px }
 .config,.album-editor { margin:6vh auto; color:var(--text); background:var(--panel); padding:var(--pad); border:1px solid var(--line); border-radius:18px; box-shadow:var(--shadow); max-width:610px }
 .config h2 { margin-top:6px }
