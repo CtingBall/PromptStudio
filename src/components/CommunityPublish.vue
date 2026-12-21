@@ -5,7 +5,7 @@ import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/
 import { anonymousName, makePreview, positive, publicPost, sendPost, type Post } from '../lib/community'
 import { communityOrigin, pinnedName } from '../lib/community'
 import PinAuthor from './PinAuthor.vue'
-import { draftFields, maxBytes, maxWithPreview, previewBytes } from '../../community/protocol'
+import { draftFields, maxBytes, maxWithPreview, previewPrefix } from '../../community/protocol'
 import { getImage, imageCache } from '../lib/imagedb'
 
 const props = defineProps<{ current?: PromptSet; endpoint: string }>()
@@ -172,9 +172,10 @@ function clearMedia() {
   images.value = []
 }
 // Reserve space for JSON keys and data URL prefixes, then account for base64 expansion.
-function budget(count: number) {
+function imageRoom(count: number) {
   const size = text.value.post ? bytes(text.value.post) : maxBytes
-  return Math.min(previewBytes, Math.floor((maxWithPreview - size - 200) / count / 4) * 3)
+  const keys = ',"preview":""'.length + (count > 1 ? ',"extras":[]'.length + 3 * (count - 1) - 1 : 0)
+  return maxWithPreview - size - keys - count * previewPrefix.length
 }
 watch(text, ({ post }) => {
   if (post && images.value.length && !preview.value.post && bytes(post) <= maxWithPreview &&
@@ -191,13 +192,15 @@ async function choose(added: Source[], automatic = false) {
   try {
     const next = []
     const skipped: number[] = []
-    const limit = budget(sources.length)
+    let room = imageRoom(sources.length)
     for (const [i, source] of sources.entries()) {
       try {
         const data = typeof source === 'string' ? await getImage(source) : await readLocal(source)
         if (owner !== generation) return
         if (!data) throw Error('原返图已不可用，请重新选择')
+        const limit = Math.floor(room / (sources.length - i) / 4) * 3
         const url = await makePreview(data, limit)
+        room -= url.length - previewPrefix.length
         next.push({ source, url })
       } catch (e) {
         if (!automatic) throw e

@@ -21,8 +21,8 @@ onMounted(() => {
         <button class="dismiss" aria-label="关闭公告" @click="dialog?.close()">×</button>
       </header>
       <div class="story">
-        <h2 id="release-title">整理分级，保留原稿</h2>
-        <p>自动分级整理先显示预览，确认后只更新分级、文件夹和组标签。单组与批量整理都保留组名和提示词。</p>
+        <h2 id="release-title">公共区换新，欢迎来到灵感画廊</h2>
+        <p>从精选横幅进入主题合集，或在作品墙上点爱心收藏。打开详情即可对照返图查看提示词，一键导入本机。</p>
         <div class="prints">
           <figure v-for="work in folio.slice(0, 3)" :key="work.name">
             <img :src="work.art" alt="" />
@@ -31,15 +31,15 @@ onMounted(() => {
         </div>
         <div class="features">
           <div>
-            <strong><Icon name="search" />按发布日期找作品</strong>
-            <p>在公共区的发现和我的收藏中，按本地日期筛选作品。可只选起始或结束日期，也可叠加关键词和分级。</p>
+            <strong><Icon name="search" />浏览自动择快</strong>
+            <p>官方站会在网关与 GitHub 公开接口间自动选择线路。短时间内再打开，可先看上次的首页，后台同步新作。</p>
           </div>
           <div>
-            <strong><Icon name="picture" />编辑器换新</strong>
-            <p>四套主题更新配色与细节。诊断和整理与改写操作分开，减少误触。</p>
+            <strong><Icon name="picture" />新投稿返图更清晰</strong>
+            <p>返图最长边上限提升至 1280 像素，按内容和图片数量调整压缩。旧帖保留原有清晰度。</p>
           </div>
         </div>
-        <p class="recap"><b>原文保护</b> 修复编辑译文时英文换行被合并的问题。AI 改写期间若原稿有变，旧结果不会覆盖新内容。</p>
+        <p class="recap"><b>连接说明</b> 浏览官方站时，GitHub 可能直接收到你的 IP 和搜索词。自建站只连接你设置的地址。</p>
       </div>
       <footer>
         <button class="ghost" @click="dialog?.close()">继续创作</button>

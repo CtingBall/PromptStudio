@@ -186,7 +186,7 @@ test('rich route round-trips bundles, params and extra previews; legacy routes n
     rows.push({ ...issue, body: body.body })
     return Response.json(issue)
   })
-  assert.deepEqual(await (await call('/posts/rich')).json(), { rich: true, bundleLimit: 50, partImages: true })
+  assert.deepEqual(await (await call('/posts/rich')).json(), { rich: true, bundleLimit: 50, partImages: true, hd: true })
   assert.equal((await call('/posts/rich', 'x'.repeat(64000))).status, 413)
   assert.equal((await call('/posts', bundle)).status, 400)
   assert.equal((await call('/posts/preview', rich)).status, 400)

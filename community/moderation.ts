@@ -22,7 +22,8 @@ export async function checkAdmin(req: Request, token?: string) {
 }
 
 type Author = { type?: string, login?: string } | null
-export function fromApp(user: Author, env: AppConfig) {
+type Source = Pick<AppConfig, 'BOT' | 'REPO'>
+export function fromApp(user: Author, env: Source) {
   return user?.type === 'Bot' && user.login?.toLowerCase() === env.BOT.toLowerCase()
 }
 
@@ -32,7 +33,7 @@ interface Issue {
 }
 
 // Use the same provenance and content checks for feeds, review and every mutation.
-export function readIssue(row: Issue, env: AppConfig) {
+export function readIssue(row: Issue, env: Source) {
   try {
     if (row.pull_request || !fromApp(row.user, env) || row.repository_url !== `https://api.github.com/repos/${env.REPO}` ||
         !['open', 'closed'].includes(row.state)) return

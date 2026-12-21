@@ -8,7 +8,7 @@ import { anonymousName, makePreview, positive, publicPost, sendPost } from '../l
 import { communityOrigin, pinnedName } from '../lib/community'
 import PinAuthor from './PinAuthor.vue'
 import { bundleLimit, publicGroup } from '../../community/protocol.ts'
-import { maxWithPreview, previewBytes } from '../../community/protocol'
+import { maxWithPreview, previewPrefix } from '../../community/protocol'
 
 const props = defineProps<{ current?: PromptSet; endpoint: string }>()
 const emit = defineEmits<{ busy: [value: boolean]; published: [number: number, category: Category]; dirty: [value: boolean] }>()
@@ -84,23 +84,32 @@ const partImages = ref<(string | null)[]>([])
 const included = computed(() => partImages.value.filter(Boolean).length)
 const preparing = ref(false)
 const imageError = ref('')
-function coverBudget(size: number) {
-  return Math.min(previewBytes, Math.floor((maxWithPreview - size - 50) / 4) * 3)
+function coverBudget(size: number, ids = imageIds.value) {
+  const count = ids.filter(Boolean).length
+  const overhead = ',"preview":""'.length + previewPrefix.length +
+    (count ? ',"partImages":'.length + JSON.stringify(ids.map(() => null)).length + count * (previewPrefix.length - 2) : 0)
+  return Math.floor((maxWithPreview - size - overhead) / (count + 1) / 4) * 3
 }
+let previousBudget = 0
 // Invalidate the previous order immediately, but batch rapid edits before decoding local images.
 watch([text, imageIds, cover], ([{ post, bytes }, ids, independent], _, cleanup) => {
   partImages.value = []
   imageError.value = ''
-  const resize = !!independent && !!bytes && bytes + independent.length + 13 > maxWithPreview
+  const budget = coverBudget(bytes || 0, ids)
+  const resize = !!independent && !!bytes && previousBudget !== budget
   preparing.value = !!post && (resize || ids.some(Boolean))
   if (!post || !preparing.value) return
   let stale = false
   const timer = setTimeout(async () => {
     try {
       if (resize) {
-        const next = await makePreview(coverSource, coverBudget(bytes!))
-        if (!stale) cover.value = next // Restarts preparation with the new cover size.
-        return
+        const next = await makePreview(coverSource, budget)
+        if (stale) return
+        previousBudget = budget
+        if (next !== independent) {
+          cover.value = next // Restarts preparation with the new cover size.
+          return
+        }
       }
       const result = await prepareParts(ids, post, independent, () => stale)
       if (!stale) partImages.value = result
@@ -180,6 +189,7 @@ async function choose(event: Event) {
     })
     const next = await makePreview(data, budget)
     coverSource = data
+    previousBudget = budget
     cover.value = next
     coverWarning.value = ''
   } catch (e) { coverWarning.value = `${(e as Error).message}。${cover.value ? '仍保留原封面。' : '当前无封面。'}` }

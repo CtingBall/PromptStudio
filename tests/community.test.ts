@@ -7,6 +7,7 @@ import { defaults, discover, publicationRange } from '../src/lib/discover.ts'
 import { communityKey, communityOrigin, importPost, listPosts, makePreview, positive, publicPost, sendPost } from '../src/lib/community.ts'
 
 const origin = 'https://worker.example'
+import { officialCommunity } from '../src/lib/community.ts'
 const prefix = 'data:image/webp;base64,'
 const preview = prefix + 'UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoCAAIAAUAmJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAA='
 const post = {
@@ -57,6 +58,45 @@ const issue = {
   body: '```json\n' + JSON.stringify(post) + '\n```',
 }
 
+test('official feed can read without the gateway, retaining provenance, filters and cache isolation', async t => {
+  const row = { ...issue, repository_url: 'https://api.github.com/repos/CtingBall/PromptStudio-Community', user: { login: 'promptstudio-community-ct[bot]', type: 'Bot' } }
+  const rows = [row, issue, { ...row, state: 'closed' }, { ...row, labels: [...row.labels, { name: 'ps-hidden' }] }]
+  const api: URL[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (!url.startsWith('https://api.github.com/')) throw Error('offline')
+    assert.equal(init.credentials, 'omit')
+    const target = new URL(url)
+    api.push(target)
+    return Response.json(target.pathname === '/search/issues' ? { items: rows, total_count: 21 } : rows)
+  })
+  const feed = await listPosts(officialCommunity,'SAFE')
+  assert.deepEqual(feed.items.map(p => p.number), [4])
+  assert.equal(api[0].searchParams.get('labels'), 'prompt-studio,SAFE')
+  const previews: number[] = []
+  const options = { preview: (p: typeof feed) => previews.push(p.items.length) }
+  await listPosts(officialCommunity,'SAFE','',1,undefined,options)
+  const result = await listPosts(officialCommunity,'SAFE','garden',2,{start:0,end:Infinity}, options)
+  assert.equal(result.more,true)
+  assert.match(api[2].searchParams.get('q')!, /label:SAFE created:>=1970-01-01T00:00:00Z in:title,body "garden"/)
+  await assert.rejects(listPosts(origin,'SAFE','',1,undefined,options), /offline/)
+  assert.deepEqual(previews,[1])
+  assert.equal(api.length,3)
+})
+
+test('official feed aborts a stalled route after a valid alternative and never races a submission', async t => {
+  let writes = 0, aborted = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'POST') { writes++; throw Error('offline') }
+    if (url.startsWith(officialCommunity)) return Response.json({ items: [], more: false })
+    return new Promise((_,reject) => init.signal!.addEventListener('abort', () => { aborted++; reject(Error('cancelled')) }))
+  })
+  const result = await listPosts(officialCommunity,'SAFE')
+  assert.equal(result.via,'官方网关')
+  assert.equal(aborted,1)
+  await assert.rejects(sendPost(officialCommunity,post), /offline/)
+  assert.equal(writes,1)
+})
+
 test('community imports preserve distinct sections, order and rating', () => {
   const a = importPost({ ...post, tags: [...post.tags, { en: 'sun', weight: 1 }] })
   const key = communityKey(a)
@@ -75,7 +115,7 @@ test('worker validates WebP container, frame dimensions, canonical encoding, byt
   }
   for (const value of [null, '', [preview], 'https://example.com', prefix + 'AAAA', preview + '\n', preview.replace('webp', 'png'),
     prefix + 'A'.repeat(40004), corrupt(0, 1), corrupt(4, 1), corrupt(12, 0), corrupt(16, 3), corrupt(20, 1),
-    corrupt(23, 0), corrupt(26, 0), corrupt(28, 641)]) {
+    corrupt(23, 0), corrupt(26, 0), corrupt(28, 1281)]) {
     assert.throws(() => publicPost({ ...post, preview: value }))
     assert.equal((await worker.fetch(write({ ...post, preview: value }, '/preview'), env)).status, 400)
   }
@@ -123,7 +163,7 @@ test('preview posts round-trip via Issues; older readers receive only text', asy
   const config = { ...env }
   const viaGateway = (req: Request) => gateway.fetch(req, { COMMUNITY: { fetch: (r: Request) => worker.fetch(r, config) } })
   assert.equal((await viaGateway(get('/other'))).status, 404)
-  assert.deepEqual(await (await viaGateway(get('/preview'))).json(), { preview: 'webp' })
+  assert.deepEqual(await (await viaGateway(get('/preview'))).json(), { preview: 'webp', hd: true })
   assert.equal(upstream.mock.callCount(), 0)
   const result = await viaGateway(write({ ...post, preview }, '/preview'))
   assert.deepEqual(await result.json(), { number: 4, preview: 'webp' })
@@ -135,6 +175,14 @@ test('preview posts round-trip via Issues; older readers receive only text', asy
   const feed = await (await worker.fetch(get('?preview=webp'), config)).json()
   assert.equal(feed.items[0].preview, preview)
   assert.equal(feed.items[1].preview, undefined)
+  const hd = Buffer.from(preview.slice(prefix.length), 'base64')
+  hd.writeUInt16LE(1280, 26)
+  const large = prefix + hd.toString('base64')
+  assert.equal((await viaGateway(write({ ...post, preview: large }, '/preview'))).status, 201)
+  const legacy = await (await viaGateway(get('?preview=webp'))).json()
+  assert.equal(legacy.items.length, 2)
+  assert.equal(legacy.items[0].preview, undefined)
+  assert.equal((await (await viaGateway(get('?preview=webp&hd=1'))).json()).items[0].preview, large)
 })
 
 test('public projection and fresh imports exclude private fields', () => {

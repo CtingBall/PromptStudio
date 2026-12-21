@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { isRichPost, maxWithPreview, previewPrefix, publicPost } from '../community/protocol.ts'
-import { importPost, listPosts, makePreview, sendPost } from '../src/lib/community.ts'
+import { importPost, legacyPreviews, listPosts, makePreview, sendPost } from '../src/lib/community.ts'
 import { defaults, discover, members, workCover, parameters } from '../src/lib/discover.ts'
 import { prepareParts } from '../src/lib/partImages.ts'
 import { imageCache } from '../src/lib/imagedb.ts'
@@ -89,6 +89,47 @@ test('preview compression enforces the binary budget before base64 encoding', as
   } finally {
     delete imageCache.sample
     delete imageCache.broken
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else Reflect.deleteProperty(globalThis, key)
+    }
+  }
+})
+
+test('HD uses available space, keeps quality at smaller budgets and adapts to legacy workers', async () => {
+  const bytes = Buffer.from(preview.slice(previewPrefix.length), 'base64')
+  const qualities: number[] = []
+  const canvas = {
+    width: 0, height: 0,
+    getContext: () => ({ fillRect() {}, drawImage() {} }),
+    toBlob(callback: (blob: Blob) => void, type: string, quality: number) {
+      qualities.push(quality)
+      const frame = Buffer.alloc(Math.max(bytes.length, 2 * Math.round(this.width * this.height * quality / 32)))
+      bytes.copy(frame)
+      frame.writeUInt32LE(frame.length - 8, 4)
+      frame.writeUInt32LE(frame.length - 20, 16)
+      frame.writeUInt16LE(this.width, 26)
+      frame.writeUInt16LE(this.height, 28)
+      callback(new Blob([frame], { type }))
+    },
+  }
+  const previous = ['Image', 'document'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const)
+  Object.assign(globalThis, {
+    Image: class { naturalWidth = 2048; naturalHeight = 1024; async decode() {} },
+    document: { createElement: () => canvas },
+  })
+  try {
+    const hd = await makePreview(preview, 47000)
+    assert.equal(canvas.width, 1280)
+    assert.ok(hd.length > 56000 && hd.length < 63000)
+    const legacy = await legacyPreviews(publicPost({ ...post, preview: hd }))
+    assert.equal(canvas.width, 640)
+    assert.ok(legacy.preview!.length <= 40000 + previewPrefix.length)
+    const small = await makePreview(preview, 11000)
+    assert.ok(canvas.width < 1280 && canvas.width > 480)
+    assert.ok(Buffer.from(small.slice(previewPrefix.length), 'base64').length <= 11000)
+    assert.ok(Math.min(...qualities) >= .78)
+  } finally {
     for (const [key, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor)
       else Reflect.deleteProperty(globalThis, key)

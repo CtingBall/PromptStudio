@@ -30,14 +30,24 @@ export const pageSize = 10
 export const maxBytes = 48000
 // Leave room for the JSON fence within GitHub's 65,536-character Issue body.
 export const maxWithPreview = 64000
-export const maxSide = 640
+export const maxSide = 1280
 export const previewPrefix = 'data:image/webp;base64,'
-export const previewBytes = 30000
+export const previewBytes = 48000
+export const legacySide = 640
+export const legacyBytes = 30000
+
+// For already validated frames only. Decode just the header for old clients.
+export function needsHD(image: string) {
+  if (image.length > previewPrefix.length + legacyBytes / 3 * 4) return true
+  const header = atob(image.slice(previewPrefix.length, previewPrefix.length + 40))
+  const dimension = (i: number) => header.charCodeAt(i) + 256 * header.charCodeAt(i + 1)
+  return dimension(26) > legacySide || dimension(28) > legacySide
+}
 
 // Only allow a simple, opaque lossy WebP with one displayed VP8 keyframe.
 // Reject extended containers (metadata, animation, alpha), extra chunks and padding data.
 export function validatePreview(value: unknown): string {
-  const invalid = () => Error('返图必须是经压缩的单张 WebP（最长边 640 像素，最多 30 KB）')
+  const invalid = () => Error(`返图必须是经压缩的单张 WebP（最长边 ${maxSide} 像素，最多 ${previewBytes / 1000} KB）`)
   if (typeof value !== 'string' || !value.startsWith(previewPrefix) || value.length > previewPrefix.length + previewBytes / 3 * 4) throw invalid()
   const encoded = value.slice(previewPrefix.length)
   let raw: string

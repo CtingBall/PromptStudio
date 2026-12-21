@@ -1,4 +1,5 @@
-import { isRichPost, maxBytes, maxWithPreview, pageSize, publicPost, rating, type Entry } from './protocol.ts'
+import { isRichPost, maxBytes, maxWithPreview, pageSize, publicPost, type Entry } from './protocol.ts'
+import { browseQuery } from './browse.ts'
 import { configured, github, type AppConfig } from './auth.ts'
 import { checkAdmin, ClientError, fromApp, moderate, prefix, queue, readIssue, suffix } from './moderation.ts'
 
@@ -50,38 +51,11 @@ async function publish(req: Request, env: Env, withPreview: boolean, rich: boole
   return reply(withPreview ? { number: issue.number, preview: 'webp' } : { number: issue.number }, 201)
 }
 
-import { bundleLimit } from './protocol.ts'
+import { bundleLimit, needsHD } from './protocol.ts'
 async function browse(url: URL, env: Env) {
   const params = url.searchParams
-  const page = Number(params.get('page') ?? 1)
-  const keyword = (params.get('q') ?? '').trim()
-  let category
-  try { category = params.get('category') === 'ALL' ? 'ALL' : rating(params.get('category') ?? 'SAFE') }
-  catch { return fail(400, '无效分级') }
-  if (!Number.isInteger(page) || page < 1 || page > 100 || !/^[\p{L}\p{N}\p{M} _.,()'-]{0,64}$/u.test(keyword)) {
-    return fail(400, '请检查页码或搜索词（最多 64 字，不支持特殊符号）')
-  }
-  const from = params.get('from'), to = params.get('to')
-  const validTime = (s: string | null) => s === null || (/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(s) &&
-    Number.isFinite(Date.parse(s)) && new Date(s).toISOString() === s.replace('Z', '.000Z'))
-  if (!validTime(from) || !validTime(to) || (from && to && from > to)) return fail(400, '请检查发布日期范围')
-  const dates = from && to ? ` created:${from}..${to}` : from ? ` created:>=${from}` : to ? ` created:<=${to}` : ''
-  const search = !!(keyword || dates)
-  const query = new URLSearchParams({ page: String(page), per_page: String(pageSize), sort: 'created', [search ? 'order' : 'direction']: 'desc' })
-  let path
-  if (search) {
-    const slug = env.BOT.slice(0, -'[bot]'.length)
-    const facet = category === 'ALL' ? '' : ` label:${category}`
-    const text = keyword ? ` in:title,body "${keyword}"` : ''
-    query.set('q', `repo:${env.REPO} is:issue is:open author:app/${slug} label:prompt-studio${facet}${dates}${text}`)
-    path = '/search/issues'
-  } else {
-    query.set('creator', env.BOT)
-    query.set('labels', category === 'ALL' ? 'prompt-studio' : `prompt-studio,${category}`)
-    query.set('state', 'open')
-    path = `/repos/${env.REPO}/issues`
-  }
-  const result = await github(env, `${path}?${query}`)
+  const { page, category, dates, search, path } = browseQuery(params, env)
+  const result = await github(env, path)
   const rows = search ? result.items : result
   if (!Array.isArray(rows)) throw Error('Invalid GitHub response')
   const items: Entry[] = []
@@ -104,6 +78,18 @@ async function browse(url: URL, env: Env) {
     } else if (post.partImages && params.get('partImages') !== '1') {
       post.preview ??= post.partImages.find(img => img !== null) ?? undefined
       delete post.partImages
+    }
+    // Older readers validate the entire page, so omit incompatible frames only.
+    if (params.get('hd') !== '1') {
+      if (post.preview && needsHD(post.preview)) delete post.preview
+      if (post.extras) {
+        const compatible = post.extras.filter(image => !needsHD(image))
+        if (!post.preview && compatible.length) post.preview = compatible.shift()
+        if (compatible.length) post.extras = compatible
+        else delete post.extras
+      }
+      if (post.partImages) post.partImages = post.partImages.map(image => image && needsHD(image) ? null : image)
+      try { publicPost(post) } catch { continue } // Removing extras may restore the plain-text limit.
     }
     items.push(post)
   }
@@ -132,8 +118,8 @@ export default {
         return reply(await queue(env, url.searchParams))
       }
       if (writing) return await publish(req, env, withPreview, rich)
-      if (rich) return reply({ rich: true, bundleLimit, partImages: true })
-      return withPreview ? reply({ preview: 'webp' }) : await browse(url, env)
+      if (rich) return reply({ rich: true, bundleLimit, partImages: true, hd: true })
+      return withPreview ? reply({ preview: 'webp', hd: true }) : await browse(url, env)
     } catch (e) {
       if (e instanceof ClientError) return fail(e.status, e.message)
       return fail(502, '社区服务暂不可用，请稍后再试')
