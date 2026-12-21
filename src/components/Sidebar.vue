@@ -6,7 +6,7 @@ import { doc, addSet, newSet, touch, removeSets, duplicateSet, folders, createFo
 import { CATEGORIES, RATING_LABEL, FORMAT_LABEL, type Category, type PromptSet } from '../lib/types'
 import { promptFormat } from '../lib/tags'
 import { imgSrc } from '../lib/imagedb'
-import { genInfo } from '../lib/pngmeta'
+import { groupMatcher, readModels } from '../lib/groupSearch'
 import LayoutMini from './LayoutMini.vue'
 import { aiClassify } from '../lib/ai'
 import { applyFiling, organizationKey } from '../lib/organize'
@@ -49,18 +49,13 @@ const fmtIcon: Record<string, string> = { tags: '🏷', natural: '📝', mixed: 
 // model / LoRA names used by a set's result images (for search + list hint)
 const models = computed(() => new Map(doc.sets.map(s => [s.id, readModels(s)])))
 function setModels(s: PromptSet) { return models.value.get(s.id) || [] }
-function readModels(s: PromptSet): string[] {
-  const out = new Set<string>()
-  for (const x of s.shots || []) { const i = genInfo(x.meta); if (i?.model) out.add(i.model); i?.loras.forEach((l) => out.add(l.name)) }
-  return [...out]
-}
 const sort = ref<'manual' | 'updated' | 'created' | 'oldest' | 'name'>('manual')
 const range = ref<'' | '1' | '7' | '30' | '90'>('')   // only sets created in the last N days
 
 const filtered = computed(() => !!(q.value.trim() || rating.value !== 'ALL' || label.value.length || favOnly.value || range.value || layoutOnly.value || smart.value || status.value))
 const browsing = computed(() => ui.explorer && !filtered.value)
 const visible = computed(() => {
-  const k = q.value.trim().toLowerCase()
+  const matches = groupMatcher({ query: q.value }, setModels)
   const since = range.value === '1' ? new Date().setHours(0, 0, 0, 0) : Date.now() - Number(range.value) * 86400000
   const dup = smart.value === 'duplicates' ? duplicates.value : undefined
   let list = doc.sets.filter((s) => {
@@ -78,11 +73,7 @@ const visible = computed(() => {
     if (!matchesSmart(s, smart.value, dup)) return false
     if (status.value && setStatus(s) !== status.value) return false
     if (range.value && s.createdAt < since) return false
-    if (k) {
-      const hay = [s.name, fmtDate(s.createdAt), s.folder, ...(s.labels || []), ...setModels(s), ...(s.regions || []).map((r) => r.text), ...s.tags.map((t) => t.en + ' ' + t.zh)].join(' ').toLowerCase()
-      if (!hay.includes(k)) return false
-    }
-    return true
+    return matches(s)
   })
   if (sort.value === 'updated') list = [...list].sort((a, b) => b.updatedAt - a.updatedAt)
   if (sort.value === 'created') list = [...list].sort((a, b) => b.createdAt - a.createdAt)

@@ -21,8 +21,8 @@ onMounted(() => {
         <button class="dismiss" aria-label="关闭公告" @click="dialog?.close()">×</button>
       </header>
       <div class="story">
-        <h2 id="release-title">公共区换新，欢迎来到灵感画廊</h2>
-        <p>从精选横幅进入主题合集，或在作品墙上点爱心收藏。打开详情即可对照返图查看提示词，一键导入本机。</p>
+        <h2 id="release-title">发布作品时，也能按日期找组了</h2>
+        <p>发布单组或合集时，直接搜「12月21日」「12-21」或「2026-12-21」。每个候选组都会显示创建日期，方便核对。</p>
         <div class="prints">
           <figure v-for="work in folio.slice(0, 3)" :key="work.name">
             <img :src="work.art" alt="" />
@@ -31,12 +31,12 @@ onMounted(() => {
         </div>
         <div class="features">
           <div>
-            <strong><Icon name="search" />浏览自动择快</strong>
-            <p>官方站会在网关与 GitHub 公开接口间自动选择线路。短时间内再打开，可先看上次的首页，后台同步新作。</p>
+            <strong><Icon name="search" />组合筛选</strong>
+            <p>选择创建日期范围，再加关键词和分级。只选起始或结束日期也可以，清除日期会保留其他条件。</p>
           </div>
           <div>
-            <strong><Icon name="picture" />新投稿返图更清晰</strong>
-            <p>返图最长边上限提升至 1280 像素，按内容和图片数量调整压缩。旧帖保留原有清晰度。</p>
+            <strong><Icon name="picture" />和素材库一样搜</strong>
+            <p>除了组名、目录、标签和提示词，现在也能搜区域文本，以及返图中记录的模型和 LoRA 名称。</p>
           </div>
         </div>
         <p class="recap"><b>连接说明</b> 浏览官方站时，GitHub 可能直接收到你的 IP 和搜索词。自建站只连接你设置的地址。</p>

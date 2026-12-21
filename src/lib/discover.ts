@@ -1,5 +1,7 @@
 import { entry, type Post } from '../../community/protocol.ts'
 import type { Category } from './types'
+import { localDateRange as publicationRange } from './date.ts'
+export { publicationRange }
 
 export type Work = Post & { art?: string; collection?: string; intro?: string; number?: number; created?: string }
 export const workId = (p: Work) => p.number ? `post:${p.number}` : `art:${p.name}`
@@ -26,12 +28,7 @@ export type Filters = { category: Category | 'ALL'; query: string; format: strin
 export function defaults(): Filters {
   return { category: 'ALL', query: '', format: '', negative: false, weighted: false, order: '', dateFrom: '', dateTo: '' }
 }
-// Date-only ISO strings parse as UTC. Use local midnights, even on 23/25-hour days.
-export function publicationRange({ dateFrom, dateTo }: Pick<Filters, 'dateFrom' | 'dateTo'>) {
-  const start = dateFrom ? Date.parse(dateFrom + 'T00:00:00') : -Infinity
-  const end = dateTo ? Date.parse(dateTo + 'T23:59:59.999') : Infinity
-  return { start, end }
-}
+
 export function discover(items: Work[], f: Filters) {
   const q = f.query.toLowerCase().trim()
   const { start, end } = publicationRange(f)

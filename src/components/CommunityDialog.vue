@@ -7,6 +7,7 @@ import { defaults, discover, publicationRange, pack, unpack, albumView, assignWo
 import { folio } from '../lib/folio'
 import CommunityPublish from './CommunityPublish.vue'
 import PublishBundle from './PublishBundle.vue'
+import DateRange from './DateRange.vue'
 import ModerationPanel from './ModerationPanel.vue'
 import { members, parameters, workCover, wordCount, ShelfConflict } from '../lib/discover'
 const moderation = ref<number>()
@@ -430,11 +431,7 @@ onUnmounted(() => { clearTimeout(timer); sequence++; pending?.abort() })
               <button type="button" :aria-pressed="filters.negative" @click="filters.negative = !filters.negative">含负面词</button>
               <button type="button" :aria-pressed="filters.weighted" @click="filters.weighted = !filters.weighted">含权重</button>
               <template v-if="tab !== '主题合集'">
-              <span>发布日期</span>
-              <input type="date" aria-label="发布起始日期" v-model="filters.dateFrom" @change="runSearch" />
-              <span>至</span>
-              <input type="date" aria-label="发布结束日期" v-model="filters.dateTo" @change="runSearch" />
-              <button v-if="filters.dateFrom || filters.dateTo" type="button" class="plain" @click="clearDates">清除日期</button>
+              <DateRange label="发布" v-model:from="filters.dateFrom" v-model:to="filters.dateTo" @change="runSearch" />
               <span class="muted">本地时间 · 含首尾两天，可只选一端</span>
               </template>
             </div>

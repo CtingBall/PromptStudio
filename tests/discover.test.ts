@@ -1,11 +1,51 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { members, parameters, publicationRange } from '../src/lib/discover.ts'
+import { groupMatcher } from '../src/lib/groupSearch.ts'
+import { useGroupList } from '../src/lib/useGroupList.ts'
+import { effectScope, nextTick } from 'vue'
 import { defaults, discover, readShelf, workId, type Work, pack, unpack, albumView, assignWork } from '../src/lib/discover.ts'
 
 const first: Work = { name:'春', nickname:'A', tags:[{en:'cherry',weight:1}], negative:'', category:'SAFE', art:'local.svg', collection:'四季' }
 const post: Work = { name:'云', nickname:'B', tags:[{en:'Cloud',weight:1.2, section:'天空'}, {en:'blue',weight:1}], negative:'blur', category:'SAFE', number:1, created:'2026-12-17' }
 const items: Work[] = [first,post,{...post,category:'NSFW',number:2}]
+test('发布单组和合集按本地创建日期检索，不使用修改时间，保留原有检索条件', () => {
+  const start = new Date(2026,2,8).getTime(), next = new Date(2026,2,9).getTime()
+  const sets = [start-1,start,next-1,next].map((createdAt,i) => ({
+    id:String(i), name:'春', createdAt, updatedAt:next, category:i===2?'SFW' as const:'SAFE' as const,
+    tags:[{id:'1',en:'Spring',zh:'春日',weight:1}], labels:['花园'], folder:'作品', negative:''
+  }))
+  const day = '2026-03-08'
+  for (const query of [day,'03-08','2026/3/8','3月8日']) assert.deepEqual(sets.filter(groupMatcher({query})),sets.slice(1,3))
+  for (const query of ['spring','春日','花园','作品']) assert.deepEqual(sets.filter(groupMatcher({query,category:'SAFE',dateFrom:day,dateTo:day})),[sets[1]])
+  assert.deepEqual(sets.filter(groupMatcher({dateFrom:day})),sets.slice(1))
+  assert.deepEqual(sets.filter(groupMatcher({dateTo:day})),sets.slice(0,3))
+  assert.deepEqual(sets.filter(groupMatcher({dateFrom:day,dateTo:'2026-03-07'})),[])
+  assert.deepEqual(sets.filter(groupMatcher({})),sets)
+})
+test('单组翻页与合集追加独立，改变日期重置页码，清除后保留关键词', async () => {
+  const data = Array.from({length:5}, (_,i) => ({id:String(i), name:i===4?'云':'春', tags:[], negative:'',
+    createdAt:new Date(2026,2,8+i).getTime(), updatedAt:0}))
+  const scope = effectScope()
+  try {
+    const [single,bundle] = scope.run(() => (['pages','more'] as const).map(mode => useGroupList(() => data,2,mode,() => [])))!
+    single.page.value = bundle.page.value = 1
+    assert.deepEqual(single.visible.value,data.slice(2,4))
+    assert.deepEqual(bundle.visible.value,data.slice(0,4))
+    single.filters.dateFrom = '2026-03-09'
+    await nextTick()
+    assert.deepEqual(single.visible.value,data.slice(1,3))
+    assert.equal(bundle.page.value,1)
+    bundle.filters.query = '春'
+    bundle.filters.dateTo = '2026-03-08'
+    await nextTick()
+    assert.deepEqual(bundle.visible.value,[data[0]])
+    bundle.filters.dateTo = ''
+    await nextTick()
+    assert.equal(bundle.page.value,0)
+    assert.equal(bundle.matches.value.length,4)
+  } finally { scope.stop() }
+})
 test('按本地发布日期含首尾筛选；支持单端、同日、反向、清除和组合检索', () => {
   const dateFrom = '2026-03-08', dateTo = dateFrom
   const start = new Date(2026,2,8).getTime(), next = new Date(2026,2,9).getTime()

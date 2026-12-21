@@ -5,8 +5,11 @@ import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/
 import { anonymousName, makePreview, positive, publicPost, sendPost, type Post } from '../lib/community'
 import { communityOrigin, pinnedName } from '../lib/community'
 import PinAuthor from './PinAuthor.vue'
+import GroupSearch from './GroupSearch.vue'
+import { useGroupList, thumbnail } from '../lib/useGroupList'
+import { fmtDate } from '../lib/date'
 import { draftFields, maxBytes, maxWithPreview, previewPrefix } from '../../community/protocol'
-import { getImage, imageCache } from '../lib/imagedb'
+import { getImage } from '../lib/imagedb'
 
 const props = defineProps<{ current?: PromptSet; endpoint: string }>()
 const emit = defineEmits<{ busy: [value: boolean]; published: [number: number, category: Category]; dirty: [value: boolean] }>()
@@ -15,20 +18,8 @@ const initialName = pinnedName(props.endpoint) || anonymousName()
 const nickname = ref(initialName)
 const selectedId = ref(props.current?.tags.length ? props.current.id : undefined)
 const selected = computed(() => doc.sets.find(s => s.id === selectedId.value))
-const query = ref('')
-const filter = ref<Category | ''>('')
-const page = ref(0)
-const pageSize = 12
-const matches = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  return doc.sets.filter(s => (!filter.value || (s.category || 'SAFE') === filter.value) &&
-    (!q || [s.name, s.folder, ...s.labels || []].some(v => v?.toLowerCase().includes(q)) ||
-      s.tags.some(t => t.en.toLowerCase().includes(q) || t.zh?.toLowerCase().includes(q))))
-})
-const pages = computed(() => Math.ceil(matches.value.length / pageSize))
-const visible = computed(() => matches.value.slice(page.value * pageSize, (page.value + 1) * pageSize))
-watch([query, filter], () => page.value = 0)
-watch(pages, n => page.value = Math.max(0, Math.min(page.value, n - 1)))
+const { filters, matches, visible, page, pages } = useGroupList(() => doc.sets, 12, 'pages',
+  () => selected.value?.shots?.map(s => s.id) || [])
 const title = ref('')
 const level = ref<Category>('SAFE')
 const minimum = computed(() => CATEGORIES.indexOf(selected.value?.category || 'SAFE'))
@@ -121,15 +112,6 @@ watch([preview, images, () => props.endpoint], () => {
 watch(() => !published.value && (edited.value || nickname.value !== initialName),
   value => emit('dirty', value), { flush: 'sync' })
 
-// Do not resolve links from imported libraries as remote thumbnails.
-const covers = computed(() => [...visible.value.map(s => s.shots?.[0]?.id), ...selected.value?.shots?.map(s => s.id) || []])
-watch(covers, ids => {
-  for (const id of new Set(ids)) if (id && !imageCache[id]) getImage(id).catch(() => undefined)
-}, { immediate: true })
-function thumbnail(id?: string) {
-  const src = id && imageCache[id]
-  return src && /^data:image\/(png|jpeg|webp);base64,/i.test(src) ? src : undefined
-}
 function readLocal(file: File) {
   if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 24 * 1024 * 1024) {
     throw Error('请选择不超过 24 MB 的 PNG、JPEG 或 WebP 图片')
@@ -232,14 +214,7 @@ async function publish() {
   <div class="publisher">
     <section class="library" aria-label="选择本地提示词组">
       <p class="guide-note">选一个非空组 → 核对标题、分级和返图 → 检查公开预览，勾选声明后发布。只发文字可移除全部返图。</p>
-      <div class="line"><h3>选择提示词组</h3><small>{{ matches.length }} / {{ doc.sets.length }} 组</small></div>
-      <div class="line">
-        <input v-model="query" type="search" aria-label="搜索本地提示词组" placeholder="搜索组名、目录、标签或提示词" />
-        <select v-model="filter" aria-label="筛选本地分级">
-          <option value="">全部分级</option>
-          <option v-for="c in CATEGORIES" :key="c" :value="c">{{ RATING_LABEL[c] }}</option>
-        </select>
-      </div>
+      <GroupSearch title="选择提示词组" :filters="filters" :count="matches.length" :total="doc.sets.length" />
       <div v-if="visible.length" class="groups">
         <button v-for="s in visible" :key="s.id" class="group" :aria-pressed="selectedId === s.id"
           v-guide="{ reason: s.tags.length ? '' : '空组无法发布，请选择其他组或回本地添加提示词。', target: '.publisher .library input' }"
@@ -249,11 +224,10 @@ async function publish() {
           <span class="description">
             <strong>{{ selectedId === s.id ? '✓ ' : '' }}{{ s.name || '未命名组' }}</strong>
             <small>{{ RATING_LABEL[s.category || 'SAFE'] }} · {{ s.tags.length ? `${s.tags.length} 词` : '空组不可发布' }} · {{ s.shots?.length ? `${s.shots.length} 图` : '纯文字' }}</small>
-            <small v-if="s.folder">{{ s.folder }}</small>
+            <small>{{ fmtDate(s.createdAt) }} {{ s.folder }}</small>
           </span>
         </button>
       </div>
-      <p v-else class="empty">{{ doc.sets.length ? '没有匹配的组，请更换关键词或分级。' : '本地还没有提示词组，请先创建或导入。' }}</p>
       <div v-if="pages > 1" class="line">
         <button class="sm" :disabled="!page" @click="page--">上一页</button>
         <small>{{ page + 1 }} / {{ pages }}</small>
@@ -376,8 +350,6 @@ async function publish() {
 <style scoped>
 .publisher { container-type: inline-size; width: 100%; min-width: 0; overflow-wrap: anywhere; }
 .library { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-bottom: 18px; }
-.library input, .library select { background: var(--bg); padding: .57em .72em; border-radius: 9px; }
-.library input { flex: 1; min-width: 0; }
 .groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr)); gap: 8px; max-height: 174px; overflow-y: auto; }
 .groups .group { display: flex; align-items: center; justify-content: flex-start; gap: 10px; padding: 7px; min-width: 0; text-align: left; }
 .group img, .placeholder { flex: none; width: 56px; height: 56px; border-radius: 7px; object-fit: cover; }

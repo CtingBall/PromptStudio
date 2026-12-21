@@ -5,6 +5,12 @@ export function fmtDate(ms: number, full = false): string {
   const day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
   return full ? `${day} ${p(d.getHours())}:${p(d.getMinutes())}` : day
 }
+// Parse local calendar boundaries, including days with 23 or 25 hours.
+export function localDateRange({ dateFrom, dateTo }: { dateFrom: string; dateTo: string }) {
+  const start = dateFrom ? Date.parse(dateFrom + 'T00:00:00') : -Infinity
+  const end = dateTo ? Date.parse(dateTo + 'T23:59:59.999') : Infinity
+  return { start, end }
+}
 // bucket label for grouping the set list by date
 export function dateBucket(ms: number, now = Date.now()): string {
   const d = new Date(ms), t = new Date(now)

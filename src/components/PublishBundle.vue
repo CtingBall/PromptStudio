@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { doc } from '../lib/store'
-import { getImage, imageCache } from '../lib/imagedb'
 import { prepareParts } from '../lib/partImages'
 import { CATEGORIES, RATING_LABEL, type Category, type PromptSet } from '../lib/types'
 import { anonymousName, makePreview, positive, publicPost, sendPost } from '../lib/community'
 import { communityOrigin, pinnedName } from '../lib/community'
 import PinAuthor from './PinAuthor.vue'
+import GroupSearch from './GroupSearch.vue'
+import { useGroupList, thumbnail } from '../lib/useGroupList'
+import { fmtDate } from '../lib/date'
 import { bundleLimit, publicGroup } from '../../community/protocol.ts'
 import { maxWithPreview, previewPrefix } from '../../community/protocol'
 
@@ -15,9 +17,6 @@ const emit = defineEmits<{ busy: [value: boolean]; published: [number: number, c
 const initialName = pinnedName(props.endpoint) || anonymousName()
 const nickname = ref(initialName)
 const title = ref('')
-const query = ref('')
-const filter = ref<Category | ''>('')
-const limit = ref(60)
 const picker = ref<HTMLInputElement>()
 const cover = ref<string>()
 const coverWarning = ref('')
@@ -34,22 +33,8 @@ const initial = props.current?.tags.length && library.value.has(props.current.id
 function entry(s: PromptSet) { return { id: s.id, name: s.name, include: !!s.shots?.[0]?.id } }
 const selection = ref(initial ? [entry(initial)] : [])
 const selected = computed(() => new Set(selection.value.map(item => item.id)))
-const matches = computed(() => {
-  const q = query.value.trim().toLowerCase()
-  return doc.sets.filter(s => (!filter.value || (s.category || 'SAFE') === filter.value) &&
-    (!q || [s.name, s.folder, ...s.labels || []].some(v => v?.toLowerCase().includes(q)) ||
-      s.tags.some(t => t.en.toLowerCase().includes(q) || t.zh?.toLowerCase().includes(q))))
-})
-watch([query, filter], () => limit.value = 60)
-const visible = computed(() => matches.value.slice(0, limit.value))
 const shots = computed(() => selection.value.map(item => library.value.get(item.id)?.shots?.[0]?.id))
-watch(() => [...visible.value.map(s => s.shots?.[0]?.id), ...shots.value], ids => {
-  for (const id of new Set(ids)) if (id && !imageCache[id]) getImage(id).catch(() => undefined)
-}, { immediate: true })
-function thumbnail(id?: string) {
-  const src = id && imageCache[id]
-  return src && /^data:image\/(png|jpeg|webp);base64,/i.test(src) ? src : undefined
-}
+const { filters, matches, visible, page, pages } = useGroupList(() => doc.sets, 60, 'more', () => shots.value)
 function toggle(s: PromptSet) {
   if (locked.value) return
   if (selected.value.has(s.id)) selection.value = selection.value.filter(item => item.id !== s.id)
@@ -217,24 +202,17 @@ async function publish() {
     <div class="columns">
       <section>
         <p class="guide-note">选 2–{{ bundleLimit }} 个非空组 → 填合集名、排顺序 → 核对各组图文和分级，勾选声明后公开发布。再次点击可取消选组。</p>
-        <div class="row"><h3>本地提示词组</h3><small>找到 {{ matches.length }} 组</small></div>
-        <div class="row">
-          <input v-model="query" type="search" placeholder="搜索组名、目录、标签、提示词" aria-label="搜索本地组" />
-          <select v-model="filter" aria-label="筛选本地分级"><option value="">全部分级</option>
-            <option v-for="c in CATEGORIES" :key="c" :value="c">{{ RATING_LABEL[c] }}</option>
-          </select>
-        </div>
-        <div class="list">
+        <GroupSearch title="本地提示词组" :filters="filters" :count="matches.length" :total="doc.sets.length" />
+        <div v-if="visible.length" class="list">
           <button v-for="s in visible" :key="s.id" class="row option" :aria-pressed="selected.has(s.id)"
             :disabled="locked" @click="toggle(s)"
             v-guide="{ reason: selected.has(s.id) ? '' : !s.tags.length ? '空组无法发布，请选择其他组或回本地添加提示词。' : selection.length >= bundleLimit ? `已选满 ${bundleLimit} 组，请先移除一组。` : '', target: s.tags.length ? '.bundle .order' : '.bundle input[type=search]' }">
             <span>{{ selected.has(s.id) ? '✓' : '＋' }}</span>
             <img v-if="thumbnail(s.shots?.[0]?.id)" class="thumb" :src="thumbnail(s.shots?.[0]?.id)" loading="lazy" alt="首张返图" />
-            <span class="label">{{ s.name || '未命名' }}<small v-if="s.folder">{{ s.folder }}</small></span>
+            <span class="label">{{ s.name || '未命名' }}<small>{{ fmtDate(s.createdAt) }} {{ s.folder }}</small></span>
             <small>{{ RATING_LABEL[s.category || 'SAFE'] }} · {{ s.tags.length }} 词</small>
           </button>
-          <button v-if="matches.length > limit" @click="limit += 60">显示更多</button>
-          <small v-if="!matches.length">{{ doc.sets.length ? '没有符合条件的组，试试其他关键词或分级。' : '本地库为空，请先创建提示词组。' }}</small>
+          <button v-if="page + 1 < pages" @click="page++">显示更多</button>
         </div>
         <div class="row"><strong>独立合集封面</strong><small>选填 · 占用返图空间</small></div>
         <input ref="picker" type="file" hidden accept="image/png,image/jpeg,image/webp" :disabled="coverLocked" @change="choose" />
